@@ -24,7 +24,8 @@ export function useAuth() {
       typeof window !== "undefined" &&
       typeof navigator !== "undefined" &&
       !navigator.onLine &&
-      window.location.pathname.startsWith("/admin/pos");
+      (window.location.pathname.startsWith("/admin/pos") ||
+        window.location.pathname.startsWith("/admin/quick-pos"));
 
     if (isOfflinePos) {
       try {

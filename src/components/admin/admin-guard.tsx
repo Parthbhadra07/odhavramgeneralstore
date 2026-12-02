@@ -3,9 +3,19 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
-import { isErpStaff } from "@/utils/roles";
+import {
+  canAccessAdminRoute,
+  getDefaultAdminRoute,
+  getRoleRestrictedInfo,
+  isErpStaff,
+} from "@/utils/roles";
 import { Store, ShieldAlert, Loader2 } from "lucide-react";
 import type { User } from "@/types/database";
+
+function isOfflinePosPath(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, "");
+  return clean.startsWith("/admin/pos") || clean.startsWith("/admin/quick-pos");
+}
 
 export function AdminGuard({ children }: { children: React.ReactNode }) {
   const { user, profile, loading, isStaff } = useAuth();
@@ -14,17 +24,19 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
   const [, startTransition] = useTransition();
 
   const [isOfflineAllowed, setIsOfflineAllowed] = useState(false);
+  const [offlineProfile, setOfflineProfile] = useState<User | null>(null);
   const [offlineChecked, setOfflineChecked] = useState(false);
 
   useEffect(() => {
     const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
 
-    if (isOffline && pathname.startsWith("/admin/pos")) {
+    if (isOffline && isOfflinePosPath(pathname)) {
       try {
         const cached = localStorage.getItem("ogs-offline-auth-profile");
         if (cached) {
           const p = JSON.parse(cached) as User;
-          if (p && isErpStaff(p.role)) {
+          if (p && isErpStaff(p.role) && canAccessAdminRoute(p.role, pathname)) {
+            setOfflineProfile(p);
             setIsOfflineAllowed(true);
             setOfflineChecked(true);
             return;
@@ -34,6 +46,7 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
 
       // Offline without staff session -> Cannot access POS!
       setIsOfflineAllowed(false);
+      setOfflineProfile(null);
       setOfflineChecked(true);
       startTransition(() => {
         router.replace(`/auth/login?redirect=${encodeURIComponent(pathname)}`);
@@ -43,6 +56,12 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
 
     setOfflineChecked(true);
   }, [pathname, router]);
+
+  const effectiveProfile = profile ?? offlineProfile;
+  const effectiveIsStaff = effectiveProfile ? isErpStaff(effectiveProfile.role) : isStaff;
+  const hasRouteAccess = effectiveProfile
+    ? canAccessAdminRoute(effectiveProfile.role, pathname)
+    : true;
 
   useEffect(() => {
     if (!offlineChecked || loading) return;
@@ -61,6 +80,14 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
     if (profile && !isStaff) {
       startTransition(() => {
         router.replace("/");
+      });
+      return;
+    }
+
+    // Role-based route guard (e.g., cashier restricted to billing & sales history only)
+    if (profile && isStaff && !canAccessAdminRoute(profile.role, pathname)) {
+      startTransition(() => {
+        router.replace(getDefaultAdminRoute(profile.role));
       });
     }
   }, [user, profile, loading, isStaff, offlineChecked, isOfflineAllowed, pathname, router]);
@@ -81,7 +108,7 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
   }
 
   const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
-  if (isOffline && !isOfflineAllowed && pathname.startsWith("/admin/pos")) {
+  if (isOffline && !isOfflineAllowed && isOfflinePosPath(pathname)) {
     return null;
   }
 
@@ -90,7 +117,7 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
   }
 
   // Denied screen for customer role trying to access admin
-  if (user && profile && !isStaff) {
+  if (user && effectiveProfile && !effectiveIsStaff) {
     return (
       <div className="flex min-h-[70vh] flex-col items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl border bg-white p-6 text-center shadow-lg">
@@ -105,6 +132,27 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
             className="mt-5 inline-flex items-center justify-center rounded-lg bg-green-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-green-700"
           >
             Return to Store
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Restricted screen when role cannot access this route
+  if (effectiveProfile && effectiveIsStaff && !hasRouteAccess) {
+    const restricted = getRoleRestrictedInfo(effectiveProfile.role);
+    return (
+      <div className="flex min-h-[70vh] flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl border bg-white p-6 text-center shadow-lg">
+          <ShieldAlert className="mx-auto mb-3 h-12 w-12 text-amber-500" />
+          <h2 className="text-xl font-bold text-gray-900">Restricted Section</h2>
+          <p className="mt-2 text-sm text-gray-600">{restricted.summary}</p>
+          <button
+            type="button"
+            onClick={() => router.replace(getDefaultAdminRoute(effectiveProfile.role))}
+            className="mt-5 inline-flex items-center justify-center rounded-lg bg-green-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-green-700"
+          >
+            {restricted.ctaLabel}
           </button>
         </div>
       </div>

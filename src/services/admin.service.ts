@@ -14,10 +14,28 @@ function roleUpdateError(message: string, code?: string) {
     code === "PGRST202"
   ) {
     return new Error(
-      "Could not update role. Open Supabase → SQL Editor and run supabase/migrations/021_admin_user_crud.sql, then try again."
+      "Could not update role. Open Supabase → SQL Editor and run supabase/migrations/036_strict_super_admin_role_only.sql, then try again."
     );
   }
   return new Error(message);
+}
+
+async function assertSuperAdmin(): Promise<void> {
+  const supabase = requireClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    throw new Error("Authentication required");
+  }
+  const { data: actor, error } = await supabase
+    .from("users")
+    .select("role")
+    .eq("id", user.id)
+    .single();
+  if (error || actor?.role !== "super_admin") {
+    throw new Error("Only Super Admin can change user roles or manage user accounts");
+  }
 }
 
 export const adminService = {
@@ -68,6 +86,7 @@ export const adminService = {
   },
 
   async updateUserRole(userId: string, role: UserRole) {
+    await assertSuperAdmin();
     const supabase = requireClient();
     const { data: rpcData, error: rpcError } = await supabase.rpc(
       "admin_set_user_role",
@@ -76,6 +95,10 @@ export const adminService = {
 
     if (!rpcError && rpcData) {
       return (Array.isArray(rpcData) ? rpcData[0] : rpcData) as User;
+    }
+
+    if (rpcError?.message?.toLowerCase().includes("only super admin")) {
+      throw new Error(rpcError.message);
     }
 
     const { data, error } = await supabase
@@ -101,6 +124,7 @@ export const adminService = {
     role: UserRole;
     password?: string;
   }): Promise<User> {
+    await assertSuperAdmin();
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanName = params.name.trim();
     const cleanPhone = params.phone?.trim() ? normalizeMobile(params.phone) : null;
@@ -205,6 +229,7 @@ export const adminService = {
       role?: UserRole;
     }
   ): Promise<User> {
+    await assertSuperAdmin();
     const supabase = requireClient();
     const cleanName = updates.name.trim();
     const cleanPhone = updates.phone?.trim() ? normalizeMobile(updates.phone) : null;
@@ -261,6 +286,7 @@ export const adminService = {
 
   /** Super admin: Delete a user account */
   async deleteUser(userId: string): Promise<void> {
+    await assertSuperAdmin();
     const supabase = requireClient();
 
     // Try RPC delete

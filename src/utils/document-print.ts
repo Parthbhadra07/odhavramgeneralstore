@@ -3,6 +3,8 @@
 import { APP_NAME, STORE_ADDRESS, STORE_PHONE } from "@/lib/constants";
 import { formatPrice, formatDate } from "@/utils/format";
 import { isMobileDevice, executeMobilePrint } from "@/utils/mobile-print";
+import { buildShopStampSvgHtml } from "@/utils/print-stamp";
+import { requestReportPrintWithStampOption } from "@/components/admin/report-print-stamp-modal";
 
 export interface PrintMetaItem {
   label: string;
@@ -46,6 +48,12 @@ export interface PrintDocumentConfig {
   summaryRows?: PrintSummaryRow[];
   notes?: string[];
   signatories?: string[]; // e.g. ["Prepared By", "Checked By", "Authorized Signatory"]
+  includeStamp?: boolean;
+  storeName?: string;
+  storeAddress?: string;
+  storePhone?: string;
+  storeGst?: string;
+  storeLogoUrl?: string | null;
 }
 
 const DOCUMENT_PRINT_STYLES = `
@@ -68,6 +76,8 @@ const DOCUMENT_PRINT_STYLES = `
     padding: 0;
   }
   .doc-container {
+    position: relative;
+    z-index: 1;
     width: 100%;
     max-width: 800px;
     margin: 0 auto;
@@ -208,8 +218,18 @@ const DOCUMENT_PRINT_STYLES = `
   .sign-grid {
     display: flex;
     justify-content: space-between;
-    margin-top: 40px;
+    align-items: flex-end;
+    gap: 16px;
+    margin-top: 24px;
     padding-top: 10px;
+    page-break-inside: avoid;
+  }
+  .sign-item-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 155px;
   }
   .sign-item {
     text-align: center;
@@ -230,9 +250,11 @@ const DOCUMENT_PRINT_STYLES = `
   }
 `;
 
-export function printSystematicDocument(config: PrintDocumentConfig, title = "Document"): boolean {
-  if (typeof window === "undefined") return false;
-
+function buildSystematicDocumentHtml(
+  config: PrintDocumentConfig,
+  title: string,
+  includeStamp: boolean
+): string {
   const metadataHtml = (config.metadata || [])
     .map(
       (m) => `
@@ -296,16 +318,44 @@ export function printSystematicDocument(config: PrintDocumentConfig, title = "Do
     .map((n) => `<div>• ${n}</div>`)
     .join("");
 
+  const effectiveStoreName = config.storeName || APP_NAME;
+  const effectiveStoreAddress = config.storeAddress || STORE_ADDRESS;
+  const effectiveStorePhone = config.storePhone || STORE_PHONE;
+
+  const shopStampHtml = includeStamp
+    ? buildShopStampSvgHtml({
+        storeName: effectiveStoreName,
+        subText: config.storeGst
+          ? `GST: ${config.storeGst}`
+          : `PH: ${effectiveStorePhone}`,
+        centerLabel: "AUTHORISED STAMP",
+        size: 68,
+        idPrefix: "doc-stamp",
+      })
+    : "";
+
   const signatories = config.signatories || [
     "Prepared By",
     "Verified / Storekeeper",
     "Authorized Signatory",
   ];
   const signHtml = signatories
-    .map((s) => `<div class="sign-item">${s}</div>`)
+    .map((s, idx) => {
+      const isStoreAuthority = idx === signatories.length - 1;
+      return `
+        <div class="sign-item-wrap">
+          ${
+            includeStamp && isStoreAuthority
+              ? `<div style="margin-bottom:4px;">${shopStampHtml}</div>`
+              : `<div style="height:40px;"></div>`
+          }
+          <div class="sign-item">${s}</div>
+        </div>
+      `;
+    })
     .join("");
 
-  const html = `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html>
   <head>
     <meta charset="utf-8" />
@@ -318,9 +368,9 @@ export function printSystematicDocument(config: PrintDocumentConfig, title = "Do
       <table class="header-table" style="border:0">
         <tr>
           <td style="vertical-align:top">
-            <h1 class="store-title">${APP_NAME}</h1>
-            <p class="store-sub">${STORE_ADDRESS}</p>
-            <p class="store-sub">Contact: ${STORE_PHONE} • Daily Fresh Grocery &amp; Provisions</p>
+            <h1 class="store-title">${effectiveStoreName}</h1>
+            <p class="store-sub">${effectiveStoreAddress}</p>
+            <p class="store-sub">Contact: ${effectiveStorePhone} • Daily Fresh Grocery &amp; Provisions</p>
           </td>
           <td class="doc-badge-box" style="vertical-align:top">
             <div class="doc-title">${config.docTitle}</div>
@@ -376,14 +426,17 @@ export function printSystematicDocument(config: PrintDocumentConfig, title = "Do
     </div>
   </body>
 </html>`;
+}
 
+function executeSystematicPrintHtml(html: string, title: string): boolean {
   if (isMobileDevice()) {
     return executeMobilePrint(html, "", title);
   }
 
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
-  iframe.style.cssText = "position:fixed;left:0;top:0;width:100%;height:100vh;border:0;opacity:0;pointer-events:none;z-index:-1;";
+  iframe.style.cssText =
+    "position:fixed;left:0;top:0;width:100%;height:100vh;border:0;opacity:0;pointer-events:none;z-index:-1;";
   document.body.appendChild(iframe);
 
   const frameWindow = iframe.contentWindow;
@@ -420,4 +473,24 @@ export function printSystematicDocument(config: PrintDocumentConfig, title = "Do
   }
 
   return true;
+}
+
+export function printSystematicDocument(config: PrintDocumentConfig, title = "Document"): boolean {
+  if (typeof window === "undefined") return false;
+
+  if (config.includeStamp !== undefined) {
+    const html = buildSystematicDocumentHtml(config, title, config.includeStamp);
+    return executeSystematicPrintHtml(html, title);
+  }
+
+  return requestReportPrintWithStampOption({
+    docTitle: config.docTitle || title,
+    storeName: config.storeName,
+    storePhone: config.storePhone,
+    storeGst: config.storeGst,
+    onConfirm: (includeStamp) => {
+      const html = buildSystematicDocumentHtml(config, title, includeStamp);
+      executeSystematicPrintHtml(html, title);
+    },
+  });
 }

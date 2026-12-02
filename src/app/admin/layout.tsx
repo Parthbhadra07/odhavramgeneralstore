@@ -9,7 +9,7 @@ export default function AdminLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden">
+    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-clip">
       <AdminGuard>
         <AdminShell>{children}</AdminShell>
       </AdminGuard>

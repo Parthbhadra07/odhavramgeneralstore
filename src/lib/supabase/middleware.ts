@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseEnv } from "@/lib/supabase/env";
 import { isStaleAuthError } from "@/lib/supabase/auth-errors";
+import { canAccessAdminRoute, getDefaultAdminRoute, isErpStaff } from "@/utils/roles";
 
 export async function updateSession(request: NextRequest) {
   const { url, anonKey, isConfigured } = getSupabaseEnv();
@@ -82,7 +83,11 @@ export async function updateSession(request: NextRequest) {
     );
 
   // If server is offline and user has an auth cookie and is accessing POS, let client AdminGuard verify
-  if (isNetworkOffline && hasAuthCookie && pathname.startsWith("/admin/pos")) {
+  if (
+    isNetworkOffline &&
+    hasAuthCookie &&
+    (pathname.startsWith("/admin/pos") || pathname.startsWith("/admin/quick-pos"))
+  ) {
     return supabaseResponse;
   }
 
@@ -101,10 +106,15 @@ export async function updateSession(request: NextRequest) {
         .eq("id", userAfterCleanup.id)
         .single();
 
-      const staffRoles = ["super_admin", "admin", "staff", "cashier"];
-      if (!profile?.role || !staffRoles.includes(profile.role)) {
+      if (!profile?.role || !isErpStaff(profile.role)) {
         const url = request.nextUrl.clone();
         url.pathname = "/";
+        return NextResponse.redirect(url);
+      }
+
+      if (!canAccessAdminRoute(profile.role, pathname)) {
+        const url = request.nextUrl.clone();
+        url.pathname = getDefaultAdminRoute(profile.role);
         return NextResponse.redirect(url);
       }
     } catch {
@@ -123,9 +133,8 @@ export async function updateSession(request: NextRequest) {
         .select("role")
         .eq("id", userAfterCleanup.id)
         .single();
-      const staffRoles = ["super_admin", "admin", "staff", "cashier"];
-      if (profile?.role && staffRoles.includes(profile.role)) {
-        url.pathname = "/admin";
+      if (profile?.role && isErpStaff(profile.role)) {
+        url.pathname = getDefaultAdminRoute(profile.role);
       } else {
         url.pathname = "/dashboard";
       }

@@ -5,7 +5,9 @@ export type UserRole =
   | "admin"
   | "super_admin"
   | "staff"
-  | "cashier";
+  | "cashier"
+  | "stock_purchase_manager"
+  | "accountant";
 export type PaymentStatus = "pending" | "paid" | "failed" | "refunded";
 export type OrderStatus = StoreOrderStatus;
 export type PaymentMethod = "cod" | "qr";

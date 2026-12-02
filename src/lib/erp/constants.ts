@@ -3,6 +3,8 @@ export const ERP_ROLES = [
   "admin",
   "staff",
   "cashier",
+  "stock_purchase_manager",
+  "accountant",
   "customer",
 ] as const;
 
@@ -13,6 +15,8 @@ export const STAFF_ROLES: ErpRole[] = [
   "admin",
   "staff",
   "cashier",
+  "stock_purchase_manager",
+  "accountant",
 ];
 
 export const ADMIN_ROLES: ErpRole[] = ["super_admin", "admin"];

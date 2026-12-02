@@ -18,6 +18,7 @@ import { getBarcodePrinterPrefs } from "@/utils/barcode-printer-prefs";
 import { getLocalReceiptWidth } from "@/utils/printer-prefs";
 import { renderBarcodeToCanvas } from "@/components/erp/barcode-label-utils";
 import { DEFAULT_LABEL_CONFIG } from "@/services/erp/barcode-label.service";
+import { formatThermalNumber } from "@/utils/format";
 import type { BondedBluetoothDevice } from "@/plugins/thermal-printer";
 import type { BarcodeLabelConfig } from "@/types/erp";
 
@@ -409,8 +410,8 @@ export async function printBarcodeLabelsBluetooth(
     chunks.push(canvasToEscPosRaster(centeredCanvas, 128));
 
     const prices: string[] = [];
-    if (label.mrp != null) prices.push(`MRP Rs ${label.mrp.toFixed(2)}`);
-    if (label.sellingPrice != null) prices.push(`Rs ${label.sellingPrice.toFixed(2)}`);
+    if (label.mrp != null) prices.push(`MRP Rs ${formatThermalNumber(label.mrp)}`);
+    if (label.sellingPrice != null) prices.push(`Rs ${formatThermalNumber(label.sellingPrice)}`);
     if (prices.length) {
       chunks.push(escBold(true), escText(prices.join("  ")), escBold(false));
     }

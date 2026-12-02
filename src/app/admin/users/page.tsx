@@ -28,6 +28,8 @@ import type { User, UserRole } from "@/types/database";
 const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: "customer", label: "Customer" },
   { value: "cashier", label: "Cashier" },
+  { value: "stock_purchase_manager", label: "Stock & Purchase Manager" },
+  { value: "accountant", label: "Accountant" },
   { value: "staff", label: "Store Staff" },
   { value: "admin", label: "Admin" },
   { value: "super_admin", label: "Super Admin" },
@@ -39,6 +41,8 @@ const ROLE_LABELS: Record<UserRole, string> = {
   super_admin: "Super Admin",
   staff: "Store Staff",
   cashier: "Cashier",
+  stock_purchase_manager: "Stock & Purchase Manager",
+  accountant: "Accountant",
 };
 
 export default function AdminUsersPage() {

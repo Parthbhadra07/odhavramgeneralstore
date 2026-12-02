@@ -4,6 +4,8 @@ import type { PosSale, StoreSettings, AgencyPendingBill } from "@/types/erp";
 import { formatPrice } from "@/utils/format";
 import { APP_NAME, STORE_ADDRESS, STORE_PHONE } from "@/lib/constants";
 import { isMobileDevice, executeMobilePrint } from "@/utils/mobile-print";
+import { buildShopStampSvgHtml } from "@/utils/print-stamp";
+import { getStampPrefs } from "@/utils/stamp-prefs";
 import { requireClient } from "@/lib/supabase/client";
 import { customerService } from "@/services/erp/customer.service";
 
@@ -117,6 +119,7 @@ export interface AgencyInvoicePrintOptions {
   pendingBills?: AgencyPendingBill[];
   includePendingBills?: boolean;
   printLayout?: "auto" | "half" | "full";
+  includeStamp?: boolean;
   salesman?: string;
   beat?: string;
   bankDetails?: {
@@ -535,6 +538,20 @@ export function generateAgencyInvoiceHtml(
     }
   }
 
+  const showStamp =
+    options?.includeStamp !== undefined
+      ? options.includeStamp
+      : getStampPrefs().includeOnAgencyInvoice;
+  const shopStampHtml = showStamp
+    ? buildShopStampSvgHtml({
+        storeName,
+        subText: gstNo ? `GST: ${gstNo}` : `PH: ${storeMobile}`,
+        centerLabel: "AUTHORISED SIGN",
+        size: isHalfPage ? 46 : 64,
+        idPrefix: `agency-${billNumber}`,
+      })
+    : "";
+
   const html = `<!DOCTYPE html>
 <html>
   <head>
@@ -573,6 +590,8 @@ export function generateAgencyInvoiceHtml(
         break-inside: avoid !important;
       }
       .page-border {
+        position: relative;
+        overflow: hidden;
         border: ${isHalfPage ? "1.5px solid #000" : "2px solid #000"};
         width: 100%;
         height: 100%;
@@ -581,6 +600,10 @@ export function generateAgencyInvoiceHtml(
         justify-content: space-between;
         box-sizing: border-box;
         background: #fff;
+      }
+      .page-border > *:not(.doc-watermark-layer) {
+        position: relative;
+        z-index: 1;
       }
       table {
         border-collapse: collapse;
@@ -648,7 +671,7 @@ export function generateAgencyInvoiceHtml(
       .buyer-box {
         border-bottom: 1px solid #000;
         padding: ${isHalfPage ? "4px 8px" : "6px 10px"};
-        background: #fff;
+        background: transparent;
       }
       .buyer-to {
         font-weight: 900;
@@ -750,7 +773,7 @@ export function generateAgencyInvoiceHtml(
         display: flex;
         width: 100%;
         border-top: none;
-        background: #fff;
+        background: transparent;
       }
       .bottom-left {
         flex: 1.45;
@@ -834,7 +857,15 @@ export function generateAgencyInvoiceHtml(
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        min-height: ${isHalfPage ? "30px" : "55px"};
+        align-items: flex-end;
+        min-height: ${isHalfPage ? "58px" : "86px"};
+      }
+      .sign-stamp-wrap {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        margin: 1px 0;
       }
       .sign-label {
         font-size: ${isHalfPage ? "8.5px" : "10.5px"};
@@ -1026,7 +1057,9 @@ export function generateAgencyInvoiceHtml(
             <!-- Signatory Box -->
             <div class="sign-box">
               <div class="sign-label">For, ${storeName}</div>
-              <div></div>
+              <div class="sign-stamp-wrap">
+                ${shopStampHtml}
+              </div>
               <div class="sign-line">Authorized Signatory</div>
             </div>
           </div>

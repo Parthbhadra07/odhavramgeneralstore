@@ -24,6 +24,8 @@ import { adminService } from "@/services/admin.service";
 import { orderService } from "@/services/order.service";
 import { useAdminOrderNotifications } from "@/hooks/use-admin-order-notifications";
 import { useErpNotifications } from "@/hooks/use-erp-notifications";
+import { useAuth } from "@/hooks/use-auth";
+import { canAccessAdminRoute } from "@/utils/roles";
 import { StatCard } from "@/components/admin/stat-card";
 import { OnlineOrdersBreakdownModal } from "@/components/admin/online-orders-breakdown-modal";
 import { OrderStatusBadge } from "@/components/orders/order-status-badge";
@@ -36,6 +38,7 @@ import type { OrderStatus } from "@/types/database";
 
 export default function AdminDashboardPage() {
   const router = useRouter();
+  const { profile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [lowStock, setLowStock] = useState<{ id: string; name: string; stock: number }[]>([]);
   const [metrics, setMetrics] = useState<Awaited<ReturnType<typeof analyticsService.getDashboardMetrics>> | null>(null);
@@ -401,6 +404,7 @@ export default function AdminDashboardPage() {
           <div className="flex flex-wrap gap-2">
             {[
               ["/admin/pos", "POS Billing", true],
+              ["/admin/quick-pos", "Quick Billing", true],
               ["/admin/agency-billing", "Agency Billing", true],
               ["/admin/orders", "Orders", false],
               ["/admin/purchases", "Purchases", false],
@@ -408,7 +412,9 @@ export default function AdminDashboardPage() {
               ["/admin/stock-adjustment", "Stock Adjust", false],
               ["/admin/barcode-labels", "Barcodes", false],
               ["/admin/reorder", "Reorder AI", false],
-            ].map(([href, label, primary]) => (
+            ]
+              .filter(([href]) => canAccessAdminRoute(profile?.role, href as string))
+              .map(([href, label, primary]) => (
               <Link
                 key={href as string}
                 href={href as string}

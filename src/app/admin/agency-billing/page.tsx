@@ -32,6 +32,7 @@ import { inventoryService } from "@/services/erp/inventory.service";
 import { customerService } from "@/services/erp/customer.service";
 import { settingsService } from "@/services/erp/settings.service";
 import { printAgencyGstInvoice } from "@/utils/agency-invoice-print";
+import { getStampPrefs } from "@/utils/stamp-prefs";
 import { formatPrice } from "@/utils/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -95,6 +96,9 @@ export default function AgencyBillingPage() {
   const [pendingBills, setPendingBills] = useState<AgencyPendingBill[]>([]);
   const [includePendingBills, setIncludePendingBills] = useState(true);
   const [printPageSize, setPrintPageSize] = useState<"auto" | "half" | "full">("auto");
+  const [includeStamp, setIncludeStamp] = useState<boolean>(() =>
+    getStampPrefs().includeOnAgencyInvoice
+  );
   const [showAddPendingModal, setShowAddPendingModal] = useState(false);
   const [manualPendingBook, setManualPendingBook] = useState("");
   const [customInvoiceNumber, setCustomInvoiceNumber] = useState("");
@@ -651,6 +655,7 @@ export default function AgencyBillingPage() {
             : [],
           includePendingBills,
           printLayout: printPageSize,
+          includeStamp,
         });
       }
 
@@ -697,6 +702,7 @@ export default function AgencyBillingPage() {
         ? new Date(sale.created_at).toLocaleDateString("en-IN")
         : undefined,
       printLayout: printPageSize,
+      includeStamp,
     });
   };
 
@@ -1754,6 +1760,15 @@ export default function AgencyBillingPage() {
                   ? "Formats strictly on Half-Page A5 (148mm height) with zero overflow."
                   : "Formats with spacious layout spanning Full A4."}
               </p>
+              <label className="flex items-center gap-2 pt-1.5 border-t border-gray-200 text-xs font-semibold text-gray-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeStamp}
+                  onChange={(e) => setIncludeStamp(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-gray-300 text-blue-700"
+                />
+                <span>Include Official Shop Stamp on Bill</span>
+              </label>
             </div>
 
             {/* Action Buttons */}

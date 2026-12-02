@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { loginSchema, type LoginInput } from "@/lib/validators";
 import { authService } from "@/services/auth.service";
 import { requestNotificationPermission } from "@/utils/browser-notifications";
-import { isErpStaff } from "@/utils/roles";
+import { isErpStaff, canAccessAdminRoute, getDefaultAdminRoute } from "@/utils/roles";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Leaf, WifiOff } from "lucide-react";
@@ -87,8 +87,11 @@ export default function LoginForm() {
             localStorage.setItem("ogs-offline-auth-profile", JSON.stringify(profile));
           } catch {}
           void requestNotificationPermission();
-          if (targetRedirect === "/dashboard") {
-            targetRedirect = "/admin";
+          if (
+            targetRedirect === "/dashboard" ||
+            !canAccessAdminRoute(profile.role, targetRedirect)
+          ) {
+            targetRedirect = getDefaultAdminRoute(profile.role);
           }
         }
       }

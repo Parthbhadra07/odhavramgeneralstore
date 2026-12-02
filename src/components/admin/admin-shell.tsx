@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { Menu, X, Store, Bell } from "lucide-react";
+import { Menu, X, Store, Bell, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { AdminSidebar } from "@/components/admin/admin-sidebar";
 import { AdminPrinterSettings } from "@/components/admin/admin-printer-settings";
 import { BluetoothDevicePickerModal } from "@/components/admin/bluetooth-device-picker-modal";
@@ -17,7 +17,10 @@ import {
   AdminGlobalShortcuts,
   AdminShortcutsHelpButton,
 } from "@/components/admin/admin-global-shortcuts";
+import { ReportPrintStampModal } from "@/components/admin/report-print-stamp-modal";
 import { useDailyAutoRefill } from "@/hooks/use-daily-auto-refill";
+import { useAuth } from "@/hooks/use-auth";
+import { canAccessAdminRoute, getRolePortalLabel, isCashier, isStockPurchaseManager } from "@/utils/roles";
 import { APP_NAME } from "@/lib/constants";
 import { cn } from "@/utils/cn";
 
@@ -52,12 +55,48 @@ function AdminNotificationBell({ compact }: { compact?: boolean }) {
   );
 }
 
+const SIDEBAR_COLLAPSE_KEY = "ogs-admin-sidebar-collapsed";
+
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const pathname = usePathname();
+  const { profile } = useAuth();
+  const canViewOrders = canAccessAdminRoute(profile?.role, "/admin/orders");
+  const canSwitchFy = !isCashier(profile?.role) && !isStockPurchaseManager(profile?.role);
+  const portalLabel = getRolePortalLabel(profile?.role);
 
   // Run automated daily refills for milk, bread, and essentials
   useDailyAutoRefill();
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1") {
+        setSidebarCollapsed(true);
+      }
+    } catch {}
+  }, []);
+
+  const toggleSidebarCollapse = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSE_KEY, next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === "\\" || e.code === "Backslash")) {
+        e.preventDefault();
+        toggleSidebarCollapse();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     setSidebarOpen(false);
@@ -78,7 +117,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     <AdminOrderNotificationsProvider>
       <AdminGlobalShortcuts />
       <BluetoothDevicePickerModal />
-      <div className="flex w-full min-w-0 max-w-[100vw] overflow-x-hidden bg-gray-50">
+      <ReportPrintStampModal />
+      <div className="flex min-h-dvh w-full min-w-0 max-w-[100vw] overflow-x-clip bg-gray-50 lg:h-dvh lg:overflow-hidden print:h-auto print:overflow-visible">
         {/* Mobile backdrop */}
         <div
           className={cn(
@@ -89,26 +129,45 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           onClick={() => setSidebarOpen(false)}
         />
 
-        {/* Sidebar drawer / menu bar — fixed drawer on mobile, sticky h-screen with internal scroll on desktop */}
+        {/* Sidebar drawer / menu bar — fixed drawer on mobile, static flex child locked to full height on desktop */}
         <AdminSidebar
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebarCollapse}
           className={cn(
-            "fixed left-0 top-0 z-50 flex h-dvh w-[min(100vw-2rem,16rem)] flex-col transition-transform duration-300 ease-in-out lg:sticky lg:top-0 lg:z-30 lg:h-screen lg:max-h-screen lg:w-64 lg:translate-x-0 lg:shrink-0 print:hidden",
+            "fixed left-0 top-0 bottom-0 z-50 flex h-dvh w-[min(100vw-2rem,16rem)] flex-col transition-all duration-300 ease-in-out lg:static lg:z-30 lg:h-full lg:shrink-0 lg:translate-x-0 print:hidden",
+            sidebarCollapsed ? "lg:w-[4.5rem]" : "lg:w-64",
             sidebarOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full lg:translate-x-0"
           )}
           onNavigate={() => setSidebarOpen(false)}
         />
 
-        {/* Main content */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        {/* Main content — scrolls independently inside its own flex pane on desktop so sidebar stays fixed and never overlaps */}
+        <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:overflow-y-auto print:h-auto print:overflow-visible">
           {/* Desktop admin header bar */}
-          <header className="hidden lg:flex h-14 shrink-0 items-center justify-between border-b border-gray-200 bg-white/95 backdrop-blur-xs px-6 sticky top-0 z-20 print:hidden">
+          <header className="hidden lg:flex h-14 shrink-0 items-center justify-between border-b border-gray-200 bg-white/95 backdrop-blur-xs px-4 sticky top-0 z-20 print:hidden">
             <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={toggleSidebarCollapse}
+                title={sidebarCollapsed ? "Expand Sidebar (Alt + \\)" : "Minimize Sidebar (Alt + \\)"}
+                aria-label={sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar"}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-green-700 transition shadow-2xs cursor-pointer"
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen className="h-4 w-4 text-green-600" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4 text-gray-600" />
+                )}
+                <span className="hidden xl:inline">
+                  {sidebarCollapsed ? "Expand Menu" : "Minimize"}
+                </span>
+              </button>
               <OfflineStatusBanner compact />
             </div>
             <div className="flex items-center gap-3">
               <AdminShortcutsHelpButton />
-              <AdminNotificationBell />
-              <FinancialYearSwitcher />
+              {canViewOrders && <AdminNotificationBell />}
+              {canSwitchFy && <FinancialYearSwitcher />}
               <DesktopInstallPrompt />
               <AdminPrinterSettings />
             </div>
@@ -132,7 +191,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               </div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold leading-tight text-green-800">
-                  Admin
+                  {portalLabel}
                 </p>
                 <p className="truncate text-xs leading-tight text-gray-500">{APP_NAME}</p>
               </div>
@@ -140,8 +199,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <AdminShortcutsHelpButton compact />
-              <AdminNotificationBell compact />
-              <FinancialYearSwitcher compact />
+              {canViewOrders && <AdminNotificationBell compact />}
+              {canSwitchFy && <FinancialYearSwitcher compact />}
               <OfflineStatusBanner compact />
               <div className="hidden sm:inline-flex">
                 <DesktopInstallPrompt />

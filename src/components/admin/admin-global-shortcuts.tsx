@@ -25,9 +25,12 @@ import {
   CalendarClock,
   Sparkles,
   FileText,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/utils/cn";
+import { useAuth } from "@/hooks/use-auth";
+import { canAccessAdminRoute } from "@/utils/roles";
 
 export interface ShortcutDefinition {
   key: string;
@@ -41,11 +44,19 @@ export interface ShortcutDefinition {
 export const ERP_SHORTCUTS: ShortcutDefinition[] = [
   {
     key: "Alt + 1",
-    label: "POS Sales Bill",
+    label: "POS Invoice Billing",
     route: "/admin/pos",
     category: "Billing & Sales",
     icon: Monitor,
-    description: "Fast retail billing, barcode scanner & thermal invoice",
+    description: "Invoice POS billing, barcode scanner & thermal invoice",
+  },
+  {
+    key: "Alt + F",
+    label: "Quick Billing (POS)",
+    route: "/admin/quick-pos",
+    category: "Billing & Sales",
+    icon: Zap,
+    description: "Express counter quick billing & instant thermal receipt",
   },
   {
     key: "Alt + 2",
@@ -195,9 +206,22 @@ export const ERP_SHORTCUTS: ShortcutDefinition[] = [
 
 export function AdminGlobalShortcuts() {
   const router = useRouter();
+  const { profile } = useAuth();
   const [showModal, setShowModal] = useState(false);
 
+  const visibleShortcuts = ERP_SHORTCUTS.filter((s) =>
+    canAccessAdminRoute(profile?.role, s.route)
+  );
+
   useEffect(() => {
+    const navigateIfAllowed = (route: string, toastMsg: string) => {
+      if (!canAccessAdminRoute(profile?.role, route)) {
+        return;
+      }
+      toast.info(toastMsg);
+      router.push(route);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore if user is pressing Ctrl or Meta (Command key on Mac)
       if (e.ctrlKey || e.metaKey) return;
@@ -213,14 +237,12 @@ export function AdminGlobalShortcuts() {
       // Function keys work everywhere
       if (e.key === "F1") {
         e.preventDefault();
-        toast.info("Opening POS Billing (F1 / Alt+1)...");
-        router.push("/admin/pos");
+        navigateIfAllowed("/admin/pos", "Opening Invoice POS Billing (F1 / Alt+1)...");
         return;
       }
       if (e.key === "F2") {
         e.preventDefault();
-        toast.info("Opening Purchases (F2 / Alt+3)...");
-        router.push("/admin/purchases");
+        navigateIfAllowed("/admin/purchases", "Opening Purchases (F2 / Alt+3)...");
         return;
       }
 
@@ -242,113 +264,105 @@ export function AdminGlobalShortcuts() {
         // Numbered shortcuts Alt+1 through Alt+0 (Primary request)
         if (key === "1" || key === "s") {
           e.preventDefault();
-          toast.info("Opening POS Billing (Alt+1)...");
-          router.push("/admin/pos");
+          navigateIfAllowed("/admin/pos", "Opening Invoice POS Billing (Alt+1)...");
           return;
         }
         if (key === "2" || key === "a") {
           e.preventDefault();
-          toast.info("Opening Agency Wholesale Billing (Alt+2)...");
-          router.push("/admin/agency-billing");
+          navigateIfAllowed("/admin/agency-billing", "Opening Agency Wholesale Billing (Alt+2)...");
           return;
         }
         if (key === "3" || key === "p") {
           e.preventDefault();
-          toast.info("Opening Purchases (Alt+3)...");
-          router.push("/admin/purchases");
+          navigateIfAllowed("/admin/purchases", "Opening Purchases (Alt+3)...");
           return;
         }
         if (key === "4" || key === "h") {
           e.preventDefault();
-          toast.info("Opening Sales History (Alt+4)...");
-          router.push("/admin/sales-history");
+          navigateIfAllowed("/admin/sales-history", "Opening Sales History (Alt+4)...");
           return;
         }
         if (key === "5" || key === "u") {
           e.preventDefault();
-          toast.info("Opening Sales Returns (Alt+5)...");
-          router.push("/admin/sales-returns");
+          navigateIfAllowed("/admin/sales-returns", "Opening Sales Returns (Alt+5)...");
           return;
         }
-        if (key === "6" || key === "k") {
+        if (key === "6") {
           e.preventDefault();
-          toast.info("Opening Customer Khata (Alt+6)...");
-          router.push("/admin/credit");
+          navigateIfAllowed("/admin/credit", "Opening Customer Khata (Alt+6)...");
+          return;
+        }
+        if (key === "k") {
+          e.preventDefault();
+          navigateIfAllowed("/admin/party-statements", "Opening Party Statements (Alt+K)...");
           return;
         }
         if (key === "7" || key === "i") {
           e.preventDefault();
-          toast.info("Opening Inventory & Stock (Alt+7)...");
-          router.push("/admin/inventory");
+          navigateIfAllowed("/admin/inventory", "Opening Inventory & Stock (Alt+7)...");
           return;
         }
         if (key === "8" || key === "r") {
           e.preventDefault();
-          toast.info("Opening Reports & GST (Alt+8)...");
-          router.push("/admin/reports");
+          navigateIfAllowed("/admin/reports", "Opening Reports & GST (Alt+8)...");
           return;
         }
         if (key === "9" || key === "l") {
           e.preventDefault();
-          toast.info("Opening Profit & Loss (Alt+9)...");
-          router.push("/admin/profit-loss");
+          navigateIfAllowed("/admin/profit-loss", "Opening Profit & Loss (Alt+9)...");
           return;
         }
         if (key === "0" || key === "d") {
           e.preventDefault();
-          toast.info("Opening ERP Dashboard (Alt+0)...");
-          router.push("/admin");
+          navigateIfAllowed("/admin", "Opening ERP Dashboard (Alt+0)...");
           return;
         }
 
         // Additional letter shortcuts (if not typing in input)
         if (!isTyping) {
+          if (key === "f") {
+            e.preventDefault();
+            navigateIfAllowed("/admin/quick-pos", "Opening Quick Billing (Alt+F)...");
+            return;
+          }
           if (key === "e") {
             e.preventDefault();
-            toast.info("Opening Daily Expenses (Alt+E)...");
-            router.push("/admin/expenses");
+            navigateIfAllowed("/admin/expenses", "Opening Daily Expenses (Alt+E)...");
             return;
           }
           if (key === "c") {
             e.preventDefault();
-            toast.info("Opening Cash Closing (Alt+C)...");
-            router.push("/admin/cash-closing");
+            navigateIfAllowed("/admin/cash-closing", "Opening Cash Closing (Alt+C)...");
             return;
           }
           if (key === "o") {
             e.preventDefault();
-            toast.info("Opening Online Orders (Alt+O)...");
-            router.push("/admin/orders");
+            navigateIfAllowed("/admin/orders", "Opening Online Orders (Alt+O)...");
             return;
           }
           if (key === "b") {
             e.preventDefault();
-            toast.info("Opening Barcode Labels (Alt+B)...");
-            router.push("/admin/barcode-labels");
+            navigateIfAllowed("/admin/barcode-labels", "Opening Barcode Labels (Alt+B)...");
             return;
           }
           if (key === "m") {
             e.preventDefault();
-            toast.info("Opening Products Catalog (Alt+M)...");
-            router.push("/admin/products");
+            navigateIfAllowed("/admin/products", "Opening Products Catalog (Alt+M)...");
             return;
           }
           if (key === "q") {
             e.preventDefault();
-            toast.info("Opening Quick Stock Inward (Alt+Q)...");
-            router.push("/admin/inventory/quick-stock");
+            navigateIfAllowed("/admin/inventory/quick-stock", "Opening Quick Stock Inward (Alt+Q)...");
             return;
           }
           if (key === "j") {
             e.preventDefault();
-            toast.info("Opening Purchase Returns (Alt+J)...");
-            router.push("/admin/purchase-returns");
+            navigateIfAllowed("/admin/purchase-returns", "Opening Purchase Returns (Alt+J)...");
             return;
           }
           if (key === "x") {
             e.preventDefault();
-            toast.info("Opening Expiry Tracker (Alt+X)...");
-            router.push("/admin/expiry");
+            navigateIfAllowed("/admin/expiry", "Opening Expiry Tracker (Alt+X)...");
             return;
           }
         }
@@ -357,7 +371,7 @@ export function AdminGlobalShortcuts() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [router, showModal]);
+  }, [router, showModal, profile?.role]);
 
   return (
     <>
@@ -403,7 +417,7 @@ export function AdminGlobalShortcuts() {
                   "General",
                 ] as const
               ).map((category) => {
-                const items = ERP_SHORTCUTS.filter((s) => s.category === category);
+                const items = visibleShortcuts.filter((s) => s.category === category);
                 if (items.length === 0) return null;
 
                 return (

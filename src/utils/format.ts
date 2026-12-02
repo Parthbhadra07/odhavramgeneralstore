@@ -11,6 +11,40 @@ export function formatPrice(
   }).format(num);
 }
 
+/**
+ * Formats currency for thermal receipt printing:
+ * omits ".00" when the amount has no fractional paise,
+ * otherwise displays 2 decimal digits (e.g. ₹100 vs ₹100.50).
+ */
+export function formatThermalPrice(
+  amount: number | string | null | undefined
+): string {
+  const raw = typeof amount === "number" ? amount : Number(amount) || 0;
+  const num = Math.round(raw * 100) / 100;
+  const hasDecimals = Math.abs(Math.round(num * 100) % 100) !== 0;
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  }).format(num);
+}
+
+/**
+ * Formats plain numbers for thermal labels/slips without trailing .00.
+ */
+export function formatThermalNumber(
+  amount: number | string | null | undefined
+): string {
+  const raw = typeof amount === "number" ? amount : Number(amount) || 0;
+  const num = Math.round(raw * 100) / 100;
+  const hasDecimals = Math.abs(Math.round(num * 100) % 100) !== 0;
+  return new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  }).format(num);
+}
+
 export function formatNumber(
   amount: number | string | null | undefined,
   fractionDigits = 2

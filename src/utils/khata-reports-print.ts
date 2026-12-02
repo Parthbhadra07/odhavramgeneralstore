@@ -4,6 +4,8 @@ import { format } from "date-fns";
 import type { Customer, StoreSettings, CreditLedgerEntry, PosSale } from "@/types/erp";
 import { formatPrice } from "@/utils/format";
 import { isMobileDevice, executeMobilePrint } from "@/utils/mobile-print";
+import { buildShopStampSvgHtml } from "@/utils/print-stamp";
+import { requestReportPrintWithStampOption } from "@/components/admin/report-print-stamp-modal";
 
 interface SummaryReportOptions {
   settings: StoreSettings | null;
@@ -14,6 +16,7 @@ interface SummaryReportOptions {
   totalDebits: number;
   totalCredits: number;
   dateRangeLabel: string;
+  includeStamp?: boolean;
 }
 
 interface DetailedReportOptions {
@@ -26,6 +29,7 @@ interface DetailedReportOptions {
   totalDebits: number;
   totalCredits: number;
   dateRangeLabel: string;
+  includeStamp?: boolean;
 }
 
 const KHATA_PRINT_BASE_STYLES = `
@@ -48,6 +52,8 @@ const KHATA_PRINT_BASE_STYLES = `
     padding: 0;
   }
   .container {
+    position: relative;
+    z-index: 1;
     width: 100%;
     max-width: 820px;
     margin: 0 auto;
@@ -284,16 +290,24 @@ const KHATA_PRINT_BASE_STYLES = `
   .sig-block {
     display: flex;
     justify-content: space-between;
+    align-items: flex-end;
     gap: 15px;
   }
-  .sig-line {
+  .sig-col {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .sig-line {
+    width: 100%;
     text-align: center;
     border-top: 1px solid #0f172a;
     padding-top: 4px;
     font-size: 9.5px;
     font-weight: 800;
-    margin-top: 28px;
+    margin-top: 6px;
   }
 `;
 
@@ -388,7 +402,18 @@ export function printKhataSummaryReport(options: SummaryReportOptions) {
     })
     .join("");
 
-  const html = `<!DOCTYPE html>
+  const buildSummaryHtml = (includeStamp: boolean) => {
+    const summaryStampHtml = includeStamp
+      ? buildShopStampSvgHtml({
+          storeName,
+          subText: storeGst ? `GST: ${storeGst}` : `PH: ${storePhone}`,
+          centerLabel: "AUTHORISED STAMP",
+          size: 66,
+          idPrefix: "khata-sum",
+        })
+      : `<div style="height:50px;"></div>`;
+
+    return `<!DOCTYPE html>
   <html>
   <head>
     <meta charset="utf-8"/>
@@ -475,15 +500,34 @@ export function printKhataSummaryReport(options: SummaryReportOptions) {
           <span style="font-size:8.5px; color:#64748b;">Please intimate payment ref / UTR after online remittance.</span>
         </div>
         <div class="sig-block">
-          <div class="sig-line">Party / Receiver Sign</div>
-          <div class="sig-line">For ${storeName}</div>
+          <div class="sig-col">
+            <div style="height:50px;"></div>
+            <div class="sig-line">Party / Receiver Sign</div>
+          </div>
+          <div class="sig-col">
+            ${summaryStampHtml}
+            <div class="sig-line">For ${storeName}</div>
+          </div>
         </div>
       </div>
     </div>
   </body>
   </html>`;
+  };
 
-  return triggerPrintHtml(html, `Khata-Summary-${customer.mobile}`);
+  if (options.includeStamp !== undefined) {
+    return triggerPrintHtml(buildSummaryHtml(options.includeStamp), `Khata-Summary-${customer.mobile}`);
+  }
+
+  return requestReportPrintWithStampOption({
+    docTitle: `Party Khata Statement — ${customer.name}`,
+    storeName,
+    storePhone,
+    storeGst,
+    onConfirm: (includeStamp) => {
+      triggerPrintHtml(buildSummaryHtml(includeStamp), `Khata-Summary-${customer.mobile}`);
+    },
+  });
 }
 
 /**
@@ -605,7 +649,18 @@ export function printKhataDetailedReport(options: DetailedReportOptions) {
 
   const totalItemsCount = sales.reduce((sum, s) => sum + (s.pos_sale_items?.length || 0), 0);
 
-  const html = `<!DOCTYPE html>
+  const buildDetailedHtml = (includeStamp: boolean) => {
+    const detailedStampHtml = includeStamp
+      ? buildShopStampSvgHtml({
+          storeName,
+          subText: storeGst ? `GST: ${storeGst}` : `PH: ${storePhone}`,
+          centerLabel: "AUTHORISED STAMP",
+          size: 66,
+          idPrefix: "khata-det",
+        })
+      : `<div style="height:50px;"></div>`;
+
+    return `<!DOCTYPE html>
   <html>
   <head>
     <meta charset="utf-8"/>
@@ -686,13 +741,32 @@ export function printKhataDetailedReport(options: DetailedReportOptions) {
           <span style="font-size:8.5px; color:#64748b;">All disputes subject to local jurisdiction. Goods once sold will not be accepted.</span>
         </div>
         <div class="sig-block">
-          <div class="sig-line">Party / Receiver Sign</div>
-          <div class="sig-line">For ${storeName}</div>
+          <div class="sig-col">
+            <div style="height:50px;"></div>
+            <div class="sig-line">Party / Receiver Sign</div>
+          </div>
+          <div class="sig-col">
+            ${detailedStampHtml}
+            <div class="sig-line">For ${storeName}</div>
+          </div>
         </div>
       </div>
     </div>
   </body>
   </html>`;
+  };
 
-  return triggerPrintHtml(html, `Khata-Detailed-${customer.mobile}`);
+  if (options.includeStamp !== undefined) {
+    return triggerPrintHtml(buildDetailedHtml(options.includeStamp), `Khata-Detailed-${customer.mobile}`);
+  }
+
+  return requestReportPrintWithStampOption({
+    docTitle: `Detailed Khata Statement — ${customer.name}`,
+    storeName,
+    storePhone,
+    storeGst,
+    onConfirm: (includeStamp) => {
+      triggerPrintHtml(buildDetailedHtml(includeStamp), `Khata-Detailed-${customer.mobile}`);
+    },
+  });
 }

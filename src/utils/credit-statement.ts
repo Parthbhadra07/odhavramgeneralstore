@@ -1,6 +1,11 @@
 import { format } from "date-fns";
 import type { CreditLedgerEntry, Customer, StoreSettings } from "@/types/erp";
-import { formatPrice } from "@/utils/format";
+import { formatPrice, formatThermalPrice } from "@/utils/format";
+import {
+  buildDocumentWatermarkHtml,
+  buildShopStampSvgHtml,
+} from "@/utils/print-stamp";
+import { getStampPrefs } from "@/utils/stamp-prefs";
 
 export function buildCreditStatementText(
   customer: Customer,
@@ -66,8 +71,28 @@ export function printThermalCreditStatementHtml(
   const totalCredit = entries.reduce((s, e) => s + (e.credit || 0), 0);
   const closingBalance = Math.round((openingBalance + totalDebit - totalCredit) * 100) / 100;
 
+  const includeThermalStamp = getStampPrefs().includeOnThermal;
+  const stampHtml = includeThermalStamp
+    ? buildShopStampSvgHtml({
+      storeName,
+      subText: storePhone ? `PH: ${storePhone}` : "VERIFIED STATEMENT",
+      centerLabel: "SHOP STAMP",
+      size: 50,
+      monochrome: true,
+      idPrefix: "thermal-khata-stmt",
+    })
+    : "";
+  const watermarkHtml = buildDocumentWatermarkHtml({
+    storeName,
+    logoUrl: settings?.store_logo_url,
+    position: "absolute",
+    compact: true,
+  });
+
   const html = `
-    <div style="width: 72mm; max-width: 100%; font-family: monospace, monospace; font-size: 11px; color: #000; line-height: 1.35; padding: 2mm 0; margin: 0 auto;">
+    <div style="position: relative; width: 72mm; max-width: 100%; font-family: monospace, monospace; font-size: 11px; color: #000; line-height: 1.35; padding: 2mm 0; margin: 0 auto; overflow: hidden;">
+      ${watermarkHtml}
+      <div style="position: relative; z-index: 1;">
       <div style="text-align: center; border-bottom: 1px dashed #000; padding-bottom: 6px; margin-bottom: 6px;">
         <div style="font-size: 14px; font-weight: 900; text-transform: uppercase;">${storeName}</div>
         ${storeAddress ? `<div style="font-size: 10px;">${storeAddress}</div>` : ""}
@@ -88,7 +113,7 @@ export function printThermalCreditStatementHtml(
 
       <div style="display: flex; justify-content: space-between; font-weight: bold; padding: 2px 0;">
         <span>Opening Balance:</span>
-        <span>${formatPrice(openingBalance)}</span>
+        <span>${formatThermalPrice(openingBalance)}</span>
       </div>
 
       <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; margin: 4px 0; padding: 3px 0;">
@@ -108,10 +133,10 @@ export function printThermalCreditStatementHtml(
                   <div style="font-size: 9px; color: #333;">${e.description}</div>
                 </td>
                 <td style="text-align: right; vertical-align: top; padding: 3px 0; font-weight: bold;">
-                  ${e.debit > 0 ? formatPrice(e.debit) : "—"}
+                  ${e.debit > 0 ? formatThermalPrice(e.debit) : "—"}
                 </td>
                 <td style="text-align: right; vertical-align: top; padding: 3px 0; font-weight: bold;">
-                  ${e.credit > 0 ? formatPrice(e.credit) : "—"}
+                  ${e.credit > 0 ? formatThermalPrice(e.credit) : "—"}
                 </td>
               </tr>
             `).join("")}
@@ -122,26 +147,31 @@ export function printThermalCreditStatementHtml(
       <div style="font-size: 10.5px; padding: 4px 0; border-bottom: 1px dashed #000;">
         <div style="display: flex; justify-content: space-between; padding: 1px 0;">
           <span>Total Given (Debit):</span>
-          <strong>${formatPrice(totalDebit)}</strong>
+          <strong>${formatThermalPrice(totalDebit)}</strong>
         </div>
         <div style="display: flex; justify-content: space-between; padding: 1px 0;">
           <span>Total Received (Credit):</span>
-          <strong>${formatPrice(totalCredit)}</strong>
+          <strong>${formatThermalPrice(totalCredit)}</strong>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: 900; margin-top: 4px; padding-top: 4px; border-top: 1px solid #000;">
           <span>NET BALANCE:</span>
-          <span>${formatPrice(Math.abs(closingBalance))}</span>
+          <span>${formatThermalPrice(Math.abs(closingBalance))}</span>
         </div>
         <div style="text-align: right; font-size: 10px; font-weight: bold; margin-top: 2px;">
           ${closingBalance > 0 ? "(You will get / Dr)" : closingBalance < 0 ? "(You will give / Advance Cr)" : "(Account Settled)"}
         </div>
       </div>
 
-      <div style="text-align: center; font-size: 9px; margin-top: 10px; padding-bottom: 10px;">
+      <div style="text-align: center; font-size: 9px; margin-top: 8px; padding-bottom: 10px;">
         <div>Thank you for doing business with us!</div>
-        <div style="margin-top: 16px; border-top: 1px solid #aaa; padding-top: 4px; font-size: 8.5px;">
+        ${stampHtml
+      ? `<div style="margin: 6px auto 4px; display: flex; justify-content: center;">${stampHtml}</div>`
+      : `<div style="margin-top: 14px;"></div>`
+    }
+        <div style="border-top: 1px solid #aaa; padding-top: 4px; font-size: 8.5px; font-weight: bold;">
           Authorized Signatory / Store Stamp
         </div>
+      </div>
       </div>
     </div>
   `;
@@ -192,8 +222,8 @@ export function printCreditStatementHtml(
           closingBalance > 0
             ? `You'll get ${formatPrice(closingBalance)}`
             : closingBalance < 0
-            ? `You'll give ${formatPrice(Math.abs(closingBalance))}`
-            : "Settled (₹0.00)",
+              ? `You'll give ${formatPrice(Math.abs(closingBalance))}`
+              : "Settled (₹0.00)",
       },
     ],
     columns: [

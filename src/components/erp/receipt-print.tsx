@@ -1,7 +1,9 @@
 "use client";
 
 import type { ReceiptData, StoreSettings } from "@/types/erp";
-import { formatPrice } from "@/utils/format";
+import { formatThermalPrice } from "@/utils/format";
+import { buildShopStampSvgHtml, resolveWatermarkLogoUrl } from "@/utils/print-stamp";
+import { getStampPrefs } from "@/utils/stamp-prefs";
 import { settingsService } from "@/services/erp/settings.service";
 import { UpiQr } from "@/components/erp/upi-qr";
 import {
@@ -80,12 +82,16 @@ export function ReceiptPrint({
     (data.taxCgst ?? 0) > 0 ||
     (data.taxSgst ?? 0) > 0 ||
     (data.taxIgst ?? 0) > 0;
+  const watermarkLogo = resolveWatermarkLogoUrl(settings.store_logo_url);
+  const storeUpper = (settings.store_name || "ODHAVRAM GENERAL STORE").toUpperCase();
+  const showThermalStamp = getStampPrefs().includeOnThermal;
 
   return (
     <div
       id={id}
       className="receipt-container receipt-container-border"
       style={{
+        position: "relative",
         width: dim.width,
         maxWidth: dim.width,
         minWidth: dim.width,
@@ -98,6 +104,52 @@ export function ReceiptPrint({
         boxSizing: "border-box",
       }}
     >
+      {/* Subtle Watermark behind thermal bill */}
+      <div
+        className="receipt-watermark"
+        aria-hidden="true"
+        style={{
+          position: "absolute",
+          inset: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          pointerEvents: "none",
+          zIndex: 0,
+          opacity: 0.07,
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            transform: "rotate(-28deg)",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={watermarkLogo}
+            alt=""
+            style={{ width: width === "52mm" ? 64 : 88, height: "auto", marginBottom: 4 }}
+          />
+          <span
+            style={{
+              fontWeight: 900,
+              fontSize: width === "52mm" ? "11px" : "14px",
+              letterSpacing: "0.08em",
+              textTransform: "uppercase",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {storeUpper}
+          </span>
+        </div>
+      </div>
+
+      <div className="receipt-foreground" style={{ position: "relative", zIndex: 1 }}>
       {/* Store header */}
       <div style={{ paddingBottom: 8, textAlign: "center" }}>
         {settings.store_logo_url && (
@@ -207,8 +259,8 @@ export function ReceiptPrint({
                 {wrapName(item.name, dim.nameMaxLen)}
               </td>
               <td className="receipt-col-qty">{item.quantity}</td>
-              <td className="receipt-col-rate">{formatPrice(item.rate)}</td>
-              <td className="receipt-col-amt">{formatPrice(item.amount)}</td>
+              <td className="receipt-col-rate">{formatThermalPrice(item.rate)}</td>
+              <td className="receipt-col-amt">{formatThermalPrice(item.amount)}</td>
             </tr>
           ))}
         </tbody>
@@ -220,12 +272,12 @@ export function ReceiptPrint({
       <div style={{ padding: "4px 0", fontSize: "0.95em" }}>
         <div className="receipt-row">
           <span>Subtotal</span>
-          <span>{formatPrice(data.subtotal)}</span>
+          <span>{formatThermalPrice(data.subtotal)}</span>
         </div>
         {data.deliveryCharge !== undefined && (
           <div className="receipt-row">
             <span>Delivery</span>
-            <span>{formatPrice(data.deliveryCharge)}</span>
+            <span>{formatThermalPrice(data.deliveryCharge)}</span>
           </div>
         )}
         {data.discount !== undefined && data.discount > 0 && (
@@ -240,7 +292,7 @@ export function ReceiptPrint({
               DISCOUNT
               {data.discountPercent ? ` (${data.discountPercent}%)` : ""}
             </span>
-            <span>- {formatPrice(data.discount)}</span>
+            <span>- {formatThermalPrice(data.discount)}</span>
           </div>
         )}
         {showGstNote && (
@@ -254,18 +306,18 @@ export function ReceiptPrint({
         </p>
         {(data.creditDue ?? 0) > 0 && (
           <p style={{ margin: "4px 0 0", fontWeight: 600, fontSize: "0.85em" }}>
-            Credit This Bill: {formatPrice(data.creditDue!)}
+            Credit This Bill: {formatThermalPrice(data.creditDue!)}
           </p>
         )}
         {data.creditBalance !== undefined && data.creditBalance > 0 && (
           <p style={{ fontSize: "0.85em", margin: "2px 0 0" }}>
-            Total Credit Due: {formatPrice(data.creditBalance)}
+            Total Credit Due: {formatThermalPrice(data.creditBalance)}
           </p>
         )}
         {data.roundOff !== undefined && data.roundOff !== 0 && (
           <div className="receipt-row" style={{ fontSize: "0.9em", color: "#333", padding: "1px 0" }}>
             <span>Round Off</span>
-            <span>{data.roundOff > 0 ? `+${formatPrice(data.roundOff)}` : `- ${formatPrice(Math.abs(data.roundOff))}`}</span>
+            <span>{data.roundOff > 0 ? `+${formatThermalPrice(data.roundOff)}` : `- ${formatThermalPrice(Math.abs(data.roundOff))}`}</span>
           </div>
         )}
       </div>
@@ -281,7 +333,7 @@ export function ReceiptPrint({
         }}
       >
         <span>GRAND TOTAL</span>
-        <span>{formatPrice(data.grandTotal)}</span>
+        <span>{formatThermalPrice(data.grandTotal)}</span>
       </div>
 
       {data.discount !== undefined && data.discount > 0 && (
@@ -298,7 +350,7 @@ export function ReceiptPrint({
               letterSpacing: "0.04em",
             }}
           >
-            ★ TOTAL SAVINGS: {formatPrice(data.discount)} ★
+            ★ TOTAL SAVINGS: {formatThermalPrice(data.discount)} ★
           </div>
         </>
       )}
@@ -338,7 +390,7 @@ export function ReceiptPrint({
               Scan to Pay via UPI
             </p>
             <p style={{ margin: "0 0 4px", fontSize: "0.85em" }}>
-              Amount: {formatPrice(upiPayAmount)}
+              Amount: {formatThermalPrice(upiPayAmount)}
             </p>
             <div className="receipt-qr-wrap">
               <UpiQr upiUrl={upiUrl} size={dim.qrSize} />
@@ -356,22 +408,54 @@ export function ReceiptPrint({
         </>
       )}
 
-      {/* Footer */}
+      {/* Footer & Shop Stamp */}
       <div style={{ paddingTop: 8, textAlign: "center", fontSize: "0.95em" }}>
         <p style={{ fontWeight: 600, margin: 0 }}>
           {settings.receipt_header_text ?? "Thank You! Visit Again"}
         </p>
-        <p style={{ margin: "8px 0 0", fontWeight: 700, textTransform: "uppercase" }}>
-          {settings.store_name}
-        </p>
+        <div
+          style={{
+            marginTop: 6,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+          }}
+        >
+          {showThermalStamp && (
+            <div
+              dangerouslySetInnerHTML={{
+                __html: buildShopStampSvgHtml({
+                  storeName: settings.store_name,
+                  subText: settings.store_mobile
+                    ? `PH: ${settings.store_mobile}`
+                    : "VERIFIED BILL",
+                  centerLabel: "SHOP STAMP",
+                  size: width === "52mm" ? 42 : 52,
+                  monochrome: true,
+                  idPrefix: `rcpt-${id}`,
+                }),
+              }}
+            />
+          )}
+          <div style={{ textAlign: showThermalStamp ? "left" : "center" }}>
+            <p style={{ margin: 0, fontWeight: 700, textTransform: "uppercase" }}>
+              {settings.store_name}
+            </p>
+            <p style={{ margin: "2px 0 0", fontSize: "0.8em", fontWeight: 600 }}>
+              Authorised Signatory
+            </p>
+          </div>
+        </div>
         {settings.receipt_footer_text && (
-          <p style={{ margin: "4px 0 0", fontSize: "0.85em" }}>
+          <p style={{ margin: "6px 0 0", fontSize: "0.85em" }}>
             {settings.receipt_footer_text}
           </p>
         )}
       </div>
 
       <div className="receipt-line-solid" />
+      </div>
     </div>
   );
 }

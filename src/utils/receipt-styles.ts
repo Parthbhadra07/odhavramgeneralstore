@@ -126,6 +126,7 @@ export function getReceiptPreviewStyles(
   const scope = ".receipt-preview-scope";
   return `
     ${scope} .receipt-container {
+      position: relative;
       width: ${width};
       max-width: ${width};
       min-width: ${width};
@@ -137,6 +138,21 @@ export function getReceiptPreviewStyles(
       background: #fff;
       color: #000;
       overflow: hidden;
+    }
+    ${scope} .receipt-watermark {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.07;
+      overflow: hidden;
+    }
+    ${scope} .receipt-foreground {
+      position: relative;
+      z-index: 1;
     }
     ${scope} .receipt-container * {
       box-sizing: border-box;
@@ -270,6 +286,7 @@ export function getReceiptPrintStyles(
       max-width: ${width};
     }
     .receipt-container {
+      position: relative;
       width: ${width};
       max-width: ${width};
       min-width: ${width};
@@ -281,6 +298,24 @@ export function getReceiptPrintStyles(
       background: #fff;
       color: #000;
       overflow: hidden;
+    }
+    .receipt-watermark {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.07 !important;
+      overflow: hidden;
+    }
+    .receipt-watermark * {
+      opacity: 1 !important;
+    }
+    .receipt-foreground {
+      position: relative;
+      z-index: 1;
     }
     .receipt-container-border {
       border: ${borderWidth} solid #000;

@@ -41,10 +41,16 @@ import {
   ScanBarcode,
   FileSpreadsheet,
   FileText,
+  Zap,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Stamp,
 } from "lucide-react";
 import { APP_NAME } from "@/lib/constants";
 import { cn } from "@/utils/cn";
 import { authService } from "@/services/auth.service";
+import { useAuth } from "@/hooks/use-auth";
+import { canAccessAdminRoute, getRolePortalLabel } from "@/utils/roles";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useAdminOrderNotifications } from "@/hooks/use-admin-order-notifications";
@@ -61,6 +67,7 @@ const navGroups: {
     label: string;
     icon: any;
     shortcut?: string;
+    badgeTag?: string;
   }[];
 }[] = [
   {
@@ -76,6 +83,13 @@ const navGroups: {
     label: "Sales",
     links: [
       { href: "/admin/pos", label: "POS Billing", icon: Monitor, shortcut: "Alt+1" },
+      {
+        href: "/admin/quick-pos",
+        label: "Quick Billing",
+        icon: Zap,
+        shortcut: "Alt+F",
+        badgeTag: "QUICK",
+      },
       { href: "/admin/agency-billing", label: "Agency Billing", icon: FileSpreadsheet, shortcut: "Alt+2" },
       { href: "/admin/sales-history", label: "Sales History", icon: FileStack, shortcut: "Alt+4" },
       { href: "/admin/orders", label: "Online Orders", icon: ShoppingCart, shortcut: "Alt+O" },
@@ -137,6 +151,7 @@ const navGroups: {
     links: [
       { href: "/admin/settings", label: "Settings", icon: Settings },
       { href: "/admin/settings#printer", label: "Printer", icon: Printer },
+      { href: "/admin/settings#stamp", label: "Stamp Designer", icon: Stamp },
       { href: "/admin/backup", label: "Backup", icon: Database },
     ],
   },
@@ -145,14 +160,31 @@ const navGroups: {
 interface AdminSidebarProps {
   className?: string;
   onNavigate?: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
-export function AdminSidebar({ className, onNavigate }: AdminSidebarProps) {
+export function AdminSidebar({
+  className,
+  onNavigate,
+  collapsed = false,
+  onToggleCollapse,
+}: AdminSidebarProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { profile } = useAuth();
+  const portalLabel = getRolePortalLabel(profile?.role);
+  const canViewOrders = canAccessAdminRoute(profile?.role, "/admin/orders");
   const { soundEnabled, setSoundEnabled, newOrderCount, testNotification } =
     useAdminOrderNotifications();
+
+  const visibleNavGroups = navGroups
+    .map((group) => ({
+      ...group,
+      links: group.links.filter((link) => canAccessAdminRoute(profile?.role, link.href)),
+    }))
+    .filter((group) => group.links.length > 0);
 
   const handleLogout = async () => {
     onNavigate?.();
@@ -164,12 +196,20 @@ export function AdminSidebar({ className, onNavigate }: AdminSidebarProps) {
   return (
     <aside
       className={cn(
-        "flex flex-col border-r border-gray-200 bg-white shadow-lg lg:shadow-none h-full max-h-screen overflow-hidden",
+        "flex flex-col border-r border-gray-200 bg-white shadow-lg lg:shadow-none h-full max-h-screen overflow-hidden overscroll-contain",
         className
       )}
     >
-      <div className="flex items-center gap-2.5 border-b px-4 py-4 shrink-0 bg-white z-10">
-        <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-green-200 bg-white p-0.5 shadow-sm">
+      <div
+        className={cn(
+          "flex items-center border-b shrink-0 bg-white z-10 transition-all",
+          collapsed ? "justify-center px-2 py-3.5" : "gap-2.5 px-4 py-3.5"
+        )}
+      >
+        <div
+          className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-green-200 bg-white p-0.5 shadow-sm"
+          title={collapsed ? APP_NAME : undefined}
+        >
           <Image
             src="/logo.png"
             alt={APP_NAME}
@@ -178,26 +218,65 @@ export function AdminSidebar({ className, onNavigate }: AdminSidebarProps) {
             className="h-full w-full rounded-full object-contain"
           />
         </div>
-        <div className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-bold leading-tight text-green-900">{APP_NAME}</span>
-          <span className="block text-[10px] font-semibold uppercase tracking-wider text-green-600">Admin Portal</span>
-        </div>
+        {!collapsed && (
+          <div className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-bold leading-tight text-green-900">
+              {APP_NAME}
+            </span>
+            <span className="block text-[10px] font-semibold uppercase tracking-wider text-green-600">
+              {portalLabel}
+            </span>
+          </div>
+        )}
+        {!collapsed && onToggleCollapse && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Minimize Sidebar (Alt + \)"
+            className="hidden lg:inline-flex shrink-0 rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition cursor-pointer"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
       </div>
-      <nav className="flex-1 space-y-4 overflow-y-auto p-3 overscroll-contain scrollbar-thin scrollbar-thumb-gray-300 hover:scrollbar-thumb-gray-400">
-        {navGroups.map((group) => (
+      {collapsed && onToggleCollapse && (
+        <div className="hidden lg:flex justify-center border-b border-gray-100 py-1.5 shrink-0 bg-gray-50/60">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Expand Sidebar (Alt + \)"
+            className="inline-flex items-center justify-center rounded-lg p-1.5 text-green-700 hover:bg-green-100 transition cursor-pointer"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      <nav
+        className={cn(
+          "flex-1 space-y-4 overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-gray-300 hover:scrollbar-thumb-gray-400",
+          collapsed ? "px-2 py-3 space-y-2.5" : "p-3"
+        )}
+      >
+        {visibleNavGroups.map((group) => (
           <div key={group.label}>
-            <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-              {group.label}
-            </p>
+            {!collapsed ? (
+              <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                {group.label}
+              </p>
+            ) : (
+              <div className="mx-2 mb-1.5 border-t border-gray-200/80" title={group.label} />
+            )}
             <div className="space-y-0.5">
-              {group.links.map(({ href, label, icon: Icon, shortcut }) => {
+              {group.links.map(({ href, label, icon: Icon, shortcut, badgeTag }) => {
                 const tabParam = searchParams?.get("tab");
                 const isLinkWithTab = href.includes("?tab=");
                 let isActive = false;
                 if (isLinkWithTab) {
                   isActive = pathname === "/admin/products" && href.includes(`tab=${tabParam}`);
                 } else {
-                  isActive = pathname === href && (!tabParam || href !== "/admin/products");
+                  const cleanPathname = pathname?.replace(/\/+$/, "") || "/";
+                  const cleanHref = href.replace(/\/+$/, "") || "/";
+                  isActive = cleanPathname === cleanHref && (!tabParam || href !== "/admin/products");
                 }
                 const showBadge = href === "/admin/orders" && newOrderCount > 0;
                 return (
@@ -205,23 +284,48 @@ export function AdminSidebar({ className, onNavigate }: AdminSidebarProps) {
                     key={href}
                     href={href}
                     onClick={onNavigate}
+                    title={
+                      collapsed
+                        ? `${label}${badgeTag ? ` [${badgeTag}]` : ""}${shortcut ? ` (${shortcut})` : ""}`
+                        : undefined
+                    }
                     className={cn(
-                      "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                      "group relative flex items-center rounded-lg text-sm font-medium transition-colors",
+                      collapsed ? "justify-center px-2 py-2.5" : "gap-2.5 px-3 py-2",
                       isActive
                         ? "bg-green-50 text-green-800"
                         : "text-gray-600 hover:bg-gray-50"
                     )}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="flex-1 truncate">{label}</span>
-                    {shortcut && (
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 shrink-0",
+                        collapsed && "h-[18px] w-[18px]",
+                        badgeTag === "QUICK" && !isActive && "text-amber-600"
+                      )}
+                    />
+                    {!collapsed && <span className="flex-1 truncate">{label}</span>}
+                    {!collapsed && badgeTag && (
+                      <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-800">
+                        {badgeTag}
+                      </span>
+                    )}
+                    {!collapsed && shortcut && (
                       <kbd className="hidden sm:inline-flex items-center rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[9.5px] font-mono font-semibold text-gray-400 group-hover:bg-white group-hover:text-blue-700 group-hover:border-blue-200 transition">
                         {shortcut}
                       </kbd>
                     )}
-                    {showBadge && (
+                    {!collapsed && showBadge && (
                       <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-xs font-bold text-white">
                         {newOrderCount > 99 ? "99+" : newOrderCount}
+                      </span>
+                    )}
+                    {collapsed && showBadge && (
+                      <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" />
+                    )}
+                    {collapsed && badgeTag === "QUICK" && (
+                      <span className="absolute right-1 bottom-1 rounded bg-amber-400 px-0.5 text-[7px] font-black leading-none text-amber-950">
+                        Q
                       </span>
                     )}
                   </Link>
@@ -233,81 +337,111 @@ export function AdminSidebar({ className, onNavigate }: AdminSidebarProps) {
 
         {/* Unified System Controls & Session Actions (Integrated into slide bar as a single part) */}
         <div className="pt-2 border-t border-gray-100">
-          <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-            System &amp; Session
-          </p>
+          {!collapsed && (
+            <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+              System &amp; Session
+            </p>
+          )}
           <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                void requestNotificationPermission();
-                unlockNotificationAudio();
-                testNotification();
-              }}
-              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50"
-            >
-              <BellRing className="h-4 w-4 text-green-600 shrink-0" />
-              <span className="flex-1 text-left truncate">Test notification</span>
-            </button>
+            {canViewOrders && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void requestNotificationPermission();
+                    unlockNotificationAudio();
+                    testNotification();
+                  }}
+                  title={collapsed ? "Test notification" : undefined}
+                  className={cn(
+                    "flex w-full items-center rounded-lg text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50",
+                    collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2"
+                  )}
+                >
+                  <BellRing className="h-4 w-4 text-green-600 shrink-0" />
+                  {!collapsed && <span className="flex-1 text-left truncate">Test notification</span>}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                const next = !soundEnabled;
-                setSoundEnabled(next);
-                if (next) {
-                  unlockNotificationAudio();
-                  playNewOrderSound(`toggle-${Date.now()}`);
-                  toast.success("Order alert sound on");
-                } else {
-                  toast.message("Order alert sound off");
-                }
-              }}
-              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50"
-            >
-              {soundEnabled ? (
-                <Volume2 className="h-4 w-4 text-green-600 shrink-0" />
-              ) : (
-                <VolumeX className="h-4 w-4 text-gray-400 shrink-0" />
-              )}
-              <span className="flex-1 text-left truncate">
-                {soundEnabled ? "Order sound on" : "Order sound off"}
-              </span>
-              <span
-                className={cn(
-                  "rounded-full px-1.5 py-0.2 text-[10px] font-semibold",
-                  soundEnabled ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-500"
-                )}
-              >
-                {soundEnabled ? "ON" : "OFF"}
-              </span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !soundEnabled;
+                    setSoundEnabled(next);
+                    if (next) {
+                      unlockNotificationAudio();
+                      playNewOrderSound(`toggle-${Date.now()}`);
+                      toast.success("Order alert sound on");
+                    } else {
+                      toast.message("Order alert sound off");
+                    }
+                  }}
+                  title={collapsed ? (soundEnabled ? "Order sound on" : "Order sound off") : undefined}
+                  className={cn(
+                    "flex w-full items-center rounded-lg text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50",
+                    collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2"
+                  )}
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="h-4 w-4 text-green-600 shrink-0" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 text-gray-400 shrink-0" />
+                  )}
+                  {!collapsed && (
+                    <>
+                      <span className="flex-1 text-left truncate">
+                        {soundEnabled ? "Order sound on" : "Order sound off"}
+                      </span>
+                      <span
+                        className={cn(
+                          "rounded-full px-1.5 py-0.2 text-[10px] font-semibold",
+                          soundEnabled ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-500"
+                        )}
+                      >
+                        {soundEnabled ? "ON" : "OFF"}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
 
             <Link
               href="/dashboard"
               onClick={onNavigate}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-green-50 hover:text-green-700"
+              title={collapsed ? "My Profile & Password" : undefined}
+              className={cn(
+                "flex items-center rounded-lg text-sm font-medium text-gray-700 transition-colors hover:bg-green-50 hover:text-green-700",
+                collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2"
+              )}
             >
               <UserCircle className="h-4 w-4 text-green-600 shrink-0" />
-              <span className="flex-1 truncate">My Profile &amp; Password</span>
+              {!collapsed && <span className="flex-1 truncate">My Profile &amp; Password</span>}
             </Link>
 
             <Link
               href="/"
               onClick={onNavigate}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50"
+              title={collapsed ? "Back to Store" : undefined}
+              className={cn(
+                "flex items-center rounded-lg text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50",
+                collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2"
+              )}
             >
               <Store className="h-4 w-4 text-green-600 shrink-0" />
-              <span className="flex-1 truncate">← Back to Store</span>
+              {!collapsed && <span className="flex-1 truncate">← Back to Store</span>}
             </Link>
 
             <button
               type="button"
               onClick={handleLogout}
-              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
+              title={collapsed ? "Logout" : undefined}
+              className={cn(
+                "flex w-full items-center rounded-lg text-sm font-medium text-red-600 transition-colors hover:bg-red-50 hover:text-red-700",
+                collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2"
+              )}
             >
               <LogOut className="h-4 w-4 shrink-0" />
-              <span className="flex-1 text-left truncate">Logout</span>
+              {!collapsed && <span className="flex-1 text-left truncate">Logout</span>}
             </button>
           </div>
         </div>

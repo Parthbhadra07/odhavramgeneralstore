@@ -16,6 +16,7 @@ import {
 import { APP_NAME, STORE_PHONE, STORE_PHONE_TEL } from "@/lib/constants";
 import { CallStoreButton } from "@/components/call-store-button";
 import { useAuth } from "@/hooks/use-auth";
+import { getDefaultAdminRoute, getRolePortalLabel } from "@/utils/roles";
 import { useCartStore } from "@/store/cart-store";
 import { SearchBar } from "@/components/search-bar";
 import { CartDrawer } from "@/components/cart-drawer";
@@ -33,7 +34,7 @@ export function Navbar() {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const mounted = useMounted();
-  const { profile, isAdmin } = useAuth();
+  const { profile, isStaff } = useAuth();
   const { getItemCount, setOpen } = useCartStore();
   const itemCount = mounted ? getItemCount() : 0;
 
@@ -129,11 +130,11 @@ export function Navbar() {
                   >
                     <User className="h-5 w-5" />
                   </Link>
-                  {isAdmin && (
+                  {isStaff && (
                     <Link
-                      href="/admin"
+                      href={getDefaultAdminRoute(profile?.role)}
                       className="rounded-lg p-2 text-gray-700 hover:bg-green-50 transition"
-                      aria-label="Admin"
+                      aria-label={getRolePortalLabel(profile?.role)}
                     >
                       <LayoutDashboard className="h-5 w-5" />
                     </Link>
@@ -201,13 +202,13 @@ export function Navbar() {
                 >
                   My Account
                 </Link>
-                {isAdmin && (
+                {isStaff && (
                   <Link
-                    href="/admin"
+                    href={getDefaultAdminRoute(profile?.role)}
                     className="rounded-lg px-3 py-2 text-gray-700 hover:bg-green-50"
                     onClick={() => setMobileOpen(false)}
                   >
-                    Admin Panel
+                    {getRolePortalLabel(profile?.role)}
                   </Link>
                 )}
               </>
