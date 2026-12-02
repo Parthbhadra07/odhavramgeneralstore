@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Save,
   Settings,
@@ -10,6 +10,8 @@ import {
   Landmark,
   Stamp,
   RotateCcw,
+  Upload,
+  Trash2,
 } from "lucide-react";
 import {
   getFinancialYearList,
@@ -50,11 +52,52 @@ import {
   getStampPrefs,
   resetStampPrefs,
   setStampPrefs,
+  syncStampPrefsFromStoreSettings,
   type ShopStampPrefs,
   type StampShape,
   type StampSizeScale,
 } from "@/utils/stamp-prefs";
 import { buildShopStampSvgHtml } from "@/utils/print-stamp";
+
+async function resizeLogoFileToDataUrl(file: File): Promise<string> {
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read logo file"));
+    reader.readAsDataURL(file);
+  });
+
+  if (file.type === "image/svg+xml" || file.size <= 35 * 1024) {
+    return rawUrl;
+  }
+
+  return await new Promise<string>((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const maxDim = 320;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(rawUrl);
+        return;
+      }
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      try {
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve(rawUrl);
+      }
+    };
+    img.onerror = () => resolve(rawUrl);
+    img.src = rawUrl;
+  });
+}
 
 export default function AdminSettingsPage() {
   const [loading, setLoading] = useState(true);
@@ -91,9 +134,22 @@ export default function AdminSettingsPage() {
     bank_branch: "",
     invoice_terms: "",
   });
-  const [stampForm, setStampForm] = useState<ShopStampPrefs>(() => getStampPrefs());
+  const [stampForm, setStampForm] = useState<ShopStampPrefs>(() => ({
+    ...DEFAULT_STAMP_PREFS,
+  }));
+  const [savingStamp, setSavingStamp] = useState(false);
+  const [savingLogo, setSavingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updateStampField = (patch: Partial<ShopStampPrefs>) => {
+    setStampForm((prev) => {
+      const next = setStampPrefs({ ...prev, ...patch }, { markPending: true });
+      return next;
+    });
+  };
 
   useEffect(() => {
+    settingsService.clearCache();
     settingsService.get().then((s: StoreSettings) => {
       setForm({
         store_name: s.store_name,
@@ -127,14 +183,63 @@ export default function AdminSettingsPage() {
         bank_branch: s.bank_branch ?? "",
         invoice_terms: s.invoice_terms ?? "1. GOODS ONCE SOLD WILL NOT BE ACCEPTED.\n2. CHEQUE RETURN CHARGES RS.500 WILL BE TAKEN EXTRA.\n3. ALL DISPUTES SUBJECT TO LOCAL JURISDICTION.",
       });
+      setStampForm(syncStampPrefsFromStoreSettings(s.stamp_prefs));
       setLoading(false);
     });
   }, []);
+
+  const handleSaveLogo = async (overrideUrl?: string | null) => {
+    setSavingLogo(true);
+    try {
+      const nextUrl =
+        overrideUrl !== undefined
+          ? overrideUrl
+          : form.store_logo_url.trim() || null;
+      await settingsService.update({ store_logo_url: nextUrl });
+      setForm((prev) => ({ ...prev, store_logo_url: nextUrl ?? "" }));
+      toast.success(nextUrl ? "Store logo saved" : "Reset to default store logo");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save logo");
+    } finally {
+      setSavingLogo(false);
+    }
+  };
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file (PNG, JPG, WEBP, SVG)");
+      return;
+    }
+    try {
+      const dataUrl = await resizeLogoFileToDataUrl(file);
+      await handleSaveLogo(dataUrl);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to process logo");
+    }
+  };
+
+  const handleSaveStamp = async () => {
+    setSavingStamp(true);
+    try {
+      const normalized = setStampPrefs(stampForm, { markPending: true });
+      await settingsService.update({ stamp_prefs: normalized });
+      setStampForm(getStampPrefs());
+      toast.success("Stamp design saved");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save stamp");
+    } finally {
+      setSavingStamp(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
+      const normalizedStamp = setStampPrefs(stampForm, { markPending: true });
       await settingsService.update({
         store_name: form.store_name.trim(),
         store_mobile: form.store_mobile.trim(),
@@ -159,6 +264,7 @@ export default function AdminSettingsPage() {
         bank_ifsc: form.bank_ifsc.trim() || null,
         bank_branch: form.bank_branch.trim() || null,
         invoice_terms: form.invoice_terms.trim() || null,
+        stamp_prefs: normalizedStamp,
       });
       setActiveFinancialYearCode(form.active_financial_year);
       setLocalReceiptWidth(form.receipt_width);
@@ -171,7 +277,7 @@ export default function AdminSettingsPage() {
         fontSize: form.barcode_font_size,
         receiptFontSize: form.receipt_font_size,
       });
-      setStampPrefs(stampForm);
+      setStampForm(getStampPrefs());
       toast.success("Settings saved");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save");
@@ -241,13 +347,88 @@ export default function AdminSettingsPage() {
                 onChange={(e) => setForm({ ...form, currency: e.target.value })}
               />
             </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">Logo URL</label>
-              <Input
-                placeholder="https://..."
-                value={form.store_logo_url}
-                onChange={(e) => setForm({ ...form, store_logo_url: e.target.value })}
-              />
+            <div className="sm:col-span-2 rounded-xl border border-gray-200 bg-slate-50/70 p-4">
+              <div className="flex flex-wrap items-start gap-4">
+                <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-gray-200 bg-white p-1.5 shadow-xs">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={form.store_logo_url.trim() || "/logo.png"}
+                    alt="Store Logo Preview"
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith("/logo.png")) {
+                        e.currentTarget.src = "/logo.png";
+                      }
+                    }}
+                    className="h-full w-full rounded-lg object-contain"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-900">
+                        Store Logo
+                      </label>
+                      <p className="text-xs text-gray-500">
+                        {form.store_logo_url.trim()
+                          ? "Using custom logo across navbar, sidebar, thermal print & watermark"
+                          : "Using default /logo.png (upload an image or enter a URL below)"}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleLogoFileChange}
+                        className="hidden"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={savingLogo}
+                        onClick={() => logoInputRef.current?.click()}
+                        className="gap-1.5 text-xs bg-white"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload Logo
+                      </Button>
+                      {form.store_logo_url.trim() && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={savingLogo}
+                          onClick={() => handleSaveLogo(null)}
+                          className="gap-1 text-xs text-red-600 hover:text-red-700 bg-white"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Use Default
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Input
+                      placeholder="https://... or /logo.png"
+                      value={form.store_logo_url}
+                      onChange={(e) => setForm({ ...form, store_logo_url: e.target.value })}
+                      className="bg-white"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={savingLogo}
+                      onClick={() => handleSaveLogo()}
+                      className="shrink-0 gap-1.5"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Save Logo
+                    </Button>
+                  </div>
+                </div>
+              </div>
             </div>
             <div className="sm:col-span-2">
               <label className="mb-1 block text-sm font-medium">Store Address</label>
@@ -709,20 +890,32 @@ export default function AdminSettingsPage() {
                 </p>
               </div>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const defaults = resetStampPrefs();
-                setStampForm(defaults);
-                toast.success("Stamp design reset to default");
-              }}
-              className="gap-1.5 text-xs"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset Default
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const defaults = resetStampPrefs({ markPending: true });
+                  setStampForm(defaults);
+                  toast.success("Stamp design reset to default (click Save Stamp to sync)");
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Default
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                loading={savingStamp}
+                onClick={handleSaveStamp}
+                className="gap-1.5 text-xs"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save Stamp Design
+              </Button>
+            </div>
           </div>
 
           <div className="grid gap-6 md:grid-cols-12">
@@ -763,7 +956,7 @@ export default function AdminSettingsPage() {
                   <select
                     value={stampForm.shape}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, shape: e.target.value as StampShape })
+                      updateStampField({ shape: e.target.value as StampShape })
                     }
                     className="w-full rounded-lg border px-3 py-2 text-sm bg-white"
                   >
@@ -780,8 +973,7 @@ export default function AdminSettingsPage() {
                   <select
                     value={stampForm.sizeScale}
                     onChange={(e) =>
-                      setStampForm({
-                        ...stampForm,
+                      updateStampField({
                         sizeScale: e.target.value as StampSizeScale,
                       })
                     }
@@ -802,7 +994,7 @@ export default function AdminSettingsPage() {
                       <button
                         key={preset.value}
                         type="button"
-                        onClick={() => setStampForm({ ...stampForm, color: preset.value })}
+                        onClick={() => updateStampField({ color: preset.value })}
                         title={preset.label}
                         className={`h-7 w-7 rounded-full border-2 transition cursor-pointer ${
                           stampForm.color.toLowerCase() === preset.value.toLowerCase()
@@ -817,7 +1009,7 @@ export default function AdminSettingsPage() {
                         type="color"
                         value={stampForm.color}
                         onChange={(e) =>
-                          setStampForm({ ...stampForm, color: e.target.value })
+                          updateStampField({ color: e.target.value })
                         }
                         className="h-7 w-9 cursor-pointer rounded border p-0.5 bg-white"
                         title="Custom Stamp Ink Color"
@@ -837,7 +1029,7 @@ export default function AdminSettingsPage() {
                     placeholder={form.store_name || "Store Name"}
                     value={stampForm.topText}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, topText: e.target.value })
+                      updateStampField({ topText: e.target.value })
                     }
                   />
                 </div>
@@ -854,7 +1046,7 @@ export default function AdminSettingsPage() {
                     }
                     value={stampForm.bottomText}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, bottomText: e.target.value })
+                      updateStampField({ bottomText: e.target.value })
                     }
                   />
                 </div>
@@ -867,7 +1059,7 @@ export default function AdminSettingsPage() {
                     placeholder="OFFICIAL STAMP"
                     value={stampForm.centerText}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, centerText: e.target.value })
+                      updateStampField({ centerText: e.target.value })
                     }
                   />
                 </div>
@@ -880,7 +1072,7 @@ export default function AdminSettingsPage() {
                     placeholder="PROPRIETOR"
                     value={stampForm.centerSubText}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, centerSubText: e.target.value })
+                      updateStampField({ centerSubText: e.target.value })
                     }
                   />
                 </div>
@@ -893,8 +1085,7 @@ export default function AdminSettingsPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        setStampForm({
-                          ...stampForm,
+                        updateStampField({
                           rotateDeg: DEFAULT_STAMP_PREFS.rotateDeg,
                         })
                       }
@@ -909,7 +1100,7 @@ export default function AdminSettingsPage() {
                     max={18}
                     value={stampForm.rotateDeg}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, rotateDeg: Number(e.target.value) })
+                      updateStampField({ rotateDeg: Number(e.target.value) })
                     }
                     className="w-full accent-blue-700"
                   />
@@ -922,7 +1113,7 @@ export default function AdminSettingsPage() {
                     type="checkbox"
                     checked={stampForm.showStars}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, showStars: e.target.checked })
+                      updateStampField({ showStars: e.target.checked })
                     }
                     className="rounded"
                   />
@@ -934,7 +1125,7 @@ export default function AdminSettingsPage() {
                     type="checkbox"
                     checked={stampForm.showInnerRing}
                     onChange={(e) =>
-                      setStampForm({ ...stampForm, showInnerRing: e.target.checked })
+                      updateStampField({ showInnerRing: e.target.checked })
                     }
                     className="rounded"
                   />
@@ -946,8 +1137,7 @@ export default function AdminSettingsPage() {
                     type="checkbox"
                     checked={stampForm.includeOnReportsDefault}
                     onChange={(e) =>
-                      setStampForm({
-                        ...stampForm,
+                      updateStampField({
                         includeOnReportsDefault: e.target.checked,
                       })
                     }
@@ -961,8 +1151,7 @@ export default function AdminSettingsPage() {
                     type="checkbox"
                     checked={stampForm.includeOnAgencyInvoice}
                     onChange={(e) =>
-                      setStampForm({
-                        ...stampForm,
+                      updateStampField({
                         includeOnAgencyInvoice: e.target.checked,
                       })
                     }
@@ -976,8 +1165,7 @@ export default function AdminSettingsPage() {
                     type="checkbox"
                     checked={stampForm.includeOnThermal}
                     onChange={(e) =>
-                      setStampForm({
-                        ...stampForm,
+                      updateStampField({
                         includeOnThermal: e.target.checked,
                       })
                     }

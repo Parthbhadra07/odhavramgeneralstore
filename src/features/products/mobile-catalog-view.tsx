@@ -34,6 +34,7 @@ import { ImageModal } from "@/components/ui/image-modal";
 import { toast } from "sonner";
 import { useCartStore } from "@/store/cart-store";
 import { useAuth } from "@/hooks/use-auth";
+import { useStoreSettings } from "@/hooks/use-store-settings";
 import { wishlistService } from "@/services/wishlist.service";
 import { addressService } from "@/services/address.service";
 import { formatPrice } from "@/utils/format";
@@ -151,6 +152,8 @@ export function MobileCatalogView({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
+  const { settings } = useStoreSettings();
+  const customLogo = settings?.store_logo_url?.trim() || "";
   const { items: cartItems, addItem, updateQuantity, removeItem } = useCartStore();
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -194,7 +197,7 @@ export function MobileCatalogView({
       try {
         const saved = localStorage.getItem("ogs_user_delivery_address");
         if (saved) return JSON.parse(saved);
-      } catch {}
+      } catch { }
     }
     return {
       label: "Deliver to",
@@ -231,10 +234,10 @@ export function MobileCatalogView({
             setDeliveryAddress(updatedAddr);
             try {
               localStorage.setItem("ogs_user_delivery_address", JSON.stringify(updatedAddr));
-            } catch {}
+            } catch { }
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [user?.id]);
 
@@ -248,7 +251,7 @@ export function MobileCatalogView({
     setDeliveryAddress(updated);
     try {
       localStorage.setItem("ogs_user_delivery_address", JSON.stringify(updated));
-    } catch {}
+    } catch { }
     setShowAddressModal(false);
     toast.success("Delivery address updated!");
   };
@@ -297,7 +300,7 @@ export function MobileCatalogView({
     setDeliveryAddress(updated);
     try {
       localStorage.setItem("ogs_user_delivery_address", JSON.stringify(updated));
-    } catch {}
+    } catch { }
 
     if (user?.id) {
       try {
@@ -308,7 +311,7 @@ export function MobileCatalogView({
           postal_code: newAddrPin.trim() || "396191",
           is_default: true,
         });
-      } catch {}
+      } catch { }
     }
 
     setShowAddressModal(false);
@@ -376,7 +379,7 @@ export function MobileCatalogView({
         .then((items) => {
           setWishlistSet(new Set(items.map((i) => i.product_id)));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [user?.id]);
 
@@ -594,14 +597,28 @@ export function MobileCatalogView({
             {/* Store Logo */}
             <Link href="/" className="shrink-0 group">
               <div className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-white/40 bg-white p-0.5 shadow-xs transition-transform group-hover:scale-105">
-                <Image
-                  src="/logo.png"
-                  alt={APP_NAME}
-                  width={36}
-                  height={36}
-                  priority
-                  className="h-full w-full rounded-full object-contain"
-                />
+                {customLogo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={customLogo}
+                    alt={settings?.store_name || APP_NAME}
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith("/logo.png")) {
+                        e.currentTarget.src = "/logo.png";
+                      }
+                    }}
+                    className="h-full w-full rounded-full object-contain"
+                  />
+                ) : (
+                  <Image
+                    src="/logo.png"
+                    alt={APP_NAME}
+                    width={36}
+                    height={36}
+                    priority
+                    className="h-full w-full rounded-full object-contain"
+                  />
+                )}
               </div>
             </Link>
 
@@ -856,8 +873,8 @@ export function MobileCatalogView({
                   {selectedSort === "price-asc"
                     ? "Price: Low"
                     : selectedSort === "price-desc"
-                    ? "Price: High"
-                    : "Sort"}
+                      ? "Price: High"
+                      : "Sort"}
                 </span>
               </button>
 

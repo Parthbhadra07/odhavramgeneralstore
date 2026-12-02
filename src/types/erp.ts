@@ -446,6 +446,8 @@ export interface PosCartLine {
   isLoose?: boolean;
 }
 
+import type { ShopStampPrefs } from "@/utils/stamp-prefs";
+
 export interface StoreSettings {
   id: string;
   store_name: string;
@@ -473,6 +475,7 @@ export interface StoreSettings {
   bank_ifsc?: string | null;
   bank_branch?: string | null;
   invoice_terms?: string | null;
+  stamp_prefs?: ShopStampPrefs | null;
   created_at: string;
   updated_at: string;
 }

@@ -12,10 +12,13 @@ import {
   STORE_ADDRESS,
 } from "@/lib/constants";
 import { CallStoreButton } from "@/components/call-store-button";
+import { useStoreSettings } from "@/hooks/use-store-settings";
 import { cn } from "@/utils/cn";
 
 export function Footer() {
   const pathname = usePathname();
+  const { settings } = useStoreSettings();
+  const customLogo = settings?.store_logo_url?.trim() || "";
   if (pathname?.startsWith("/admin")) {
     return null;
   }
@@ -34,13 +37,27 @@ export function Footer() {
           <div>
             <div className="mb-4 flex items-center gap-3">
               <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white p-0.5 shadow-md">
-                <Image
-                  src="/logo.png"
-                  alt={APP_NAME}
-                  width={44}
-                  height={44}
-                  className="h-full w-full rounded-full object-contain"
-                />
+                {customLogo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={customLogo}
+                    alt={settings?.store_name || APP_NAME}
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith("/logo.png")) {
+                        e.currentTarget.src = "/logo.png";
+                      }
+                    }}
+                    className="h-full w-full rounded-full object-contain"
+                  />
+                ) : (
+                  <Image
+                    src="/logo.png"
+                    alt={APP_NAME}
+                    width={44}
+                    height={44}
+                    className="h-full w-full rounded-full object-contain"
+                  />
+                )}
               </div>
               <div>
                 <span className="text-lg font-bold leading-tight text-white">{APP_NAME}</span>

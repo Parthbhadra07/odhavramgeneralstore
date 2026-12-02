@@ -16,6 +16,7 @@ import {
 import { APP_NAME, STORE_PHONE, STORE_PHONE_TEL } from "@/lib/constants";
 import { CallStoreButton } from "@/components/call-store-button";
 import { useAuth } from "@/hooks/use-auth";
+import { useStoreSettings } from "@/hooks/use-store-settings";
 import { getDefaultAdminRoute, getRolePortalLabel } from "@/utils/roles";
 import { useCartStore } from "@/store/cart-store";
 import { SearchBar } from "@/components/search-bar";
@@ -35,6 +36,8 @@ export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const mounted = useMounted();
   const { profile, isStaff } = useAuth();
+  const { settings } = useStoreSettings();
+  const customLogo = settings?.store_logo_url?.trim() || "";
   const { getItemCount, setOpen } = useCartStore();
   const itemCount = mounted ? getItemCount() : 0;
 
@@ -61,14 +64,28 @@ export function Navbar() {
           <div className="flex h-16 items-center justify-between gap-4">
             <Link href="/" className="group flex shrink-0 items-center gap-2.5">
               <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-green-200 bg-white p-0.5 shadow-sm transition-transform group-hover:scale-105">
-                <Image
-                  src="/logo.png"
-                  alt={APP_NAME}
-                  width={40}
-                  height={40}
-                  priority
-                  className="h-full w-full rounded-full object-contain"
-                />
+                {customLogo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={customLogo}
+                    alt={settings?.store_name || APP_NAME}
+                    onError={(e) => {
+                      if (!e.currentTarget.src.endsWith("/logo.png")) {
+                        e.currentTarget.src = "/logo.png";
+                      }
+                    }}
+                    className="h-full w-full rounded-full object-contain"
+                  />
+                ) : (
+                  <Image
+                    src="/logo.png"
+                    alt={APP_NAME}
+                    width={40}
+                    height={40}
+                    priority
+                    className="h-full w-full rounded-full object-contain"
+                  />
+                )}
               </div>
               <div className="flex flex-col">
                 <span className="hidden text-base font-bold leading-tight text-green-900 sm:inline">{APP_NAME}</span>

@@ -50,6 +50,7 @@ import { APP_NAME } from "@/lib/constants";
 import { cn } from "@/utils/cn";
 import { authService } from "@/services/auth.service";
 import { useAuth } from "@/hooks/use-auth";
+import { useStoreSettings } from "@/hooks/use-store-settings";
 import { canAccessAdminRoute, getRolePortalLabel } from "@/utils/roles";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -70,92 +71,92 @@ const navGroups: {
     badgeTag?: string;
   }[];
 }[] = [
-  {
-    label: "Overview",
-    links: [
-      { href: "/admin", label: "Dashboard", icon: LayoutDashboard, shortcut: "Alt+0" },
-      { href: "/admin/notifications", label: "Notifications", icon: BellRing },
-      { href: "/admin/reports", label: "Reports", icon: BarChart3, shortcut: "Alt+8" },
-      { href: "/admin/profit-loss", label: "Profit & Loss", icon: TrendingDown, shortcut: "Alt+9" },
-    ],
-  },
-  {
-    label: "Sales",
-    links: [
-      { href: "/admin/pos", label: "POS Billing", icon: Monitor, shortcut: "Alt+1" },
-      {
-        href: "/admin/quick-pos",
-        label: "Quick Billing",
-        icon: Zap,
-        shortcut: "Alt+F",
-        badgeTag: "QUICK",
-      },
-      { href: "/admin/agency-billing", label: "Agency Billing", icon: FileSpreadsheet, shortcut: "Alt+2" },
-      { href: "/admin/sales-history", label: "Sales History", icon: FileStack, shortcut: "Alt+4" },
-      { href: "/admin/orders", label: "Online Orders", icon: ShoppingCart, shortcut: "Alt+O" },
-      { href: "/admin/sales-returns", label: "Sales Returns", icon: RotateCcw, shortcut: "Alt+5" },
-      { href: "/admin/refunds", label: "Refunds", icon: Wallet2 },
-      { href: "/admin/cash-closing", label: "Cash Closing", icon: Banknote, shortcut: "Alt+C" },
-    ],
-  },
-  {
-    label: "Inventory",
-    links: [
-      { href: "/admin/inventory", label: "Inventory", icon: Warehouse, shortcut: "Alt+7" },
-      { href: "/admin/inventory/quick-stock", label: "Quick Stock Inward", icon: ScanBarcode, shortcut: "Alt+Q" },
-      { href: "/admin/inventory/price-checker", label: "Price & Stock Check", icon: Tag },
-      { href: "/admin/stock-history", label: "Stock History", icon: History },
-      { href: "/admin/stock-adjustment", label: "Stock Adjustment", icon: SlidersHorizontal },
-      { href: "/admin/dead-stock", label: "Dead Stock", icon: Archive },
-      { href: "/admin/barcode-labels", label: "Barcode Labels", icon: Printer, shortcut: "Alt+B" },
-      { href: "/admin/expiry", label: "Expiry", icon: CalendarClock, shortcut: "Alt+X" },
-      { href: "/admin/reorder", label: "Reorder AI", icon: Sparkles },
-    ],
-  },
-  {
-    label: "Purchasing",
-    links: [
-      { href: "/admin/purchases", label: "Purchases", icon: Truck, shortcut: "Alt+3" },
-      { href: "/admin/purchase-returns", label: "Purchase Returns", icon: Undo2, shortcut: "Alt+J" },
-      { href: "/admin/suppliers", label: "Suppliers", icon: Building2 },
-    ],
-  },
-  {
-    label: "Catalog",
-    links: [
-      { href: "/admin/products", label: "Products", icon: Package, shortcut: "Alt+M" },
-      { href: "/admin/products/spreadsheet", label: "Excel Grid Product Add", icon: FileSpreadsheet },
-      { href: "/admin/products/import", label: "Bulk Import (CSV)", icon: FileSpreadsheet },
-      { href: "/admin/categories", label: "Categories", icon: FolderTree },
-    ],
-  },
-  {
-    label: "Offers & Banners",
-    links: [
-      { href: "/admin/products?tab=offers", label: "Deals & Offers", icon: Tag },
-      { href: "/admin/products?tab=banners", label: "Home Page Banners", icon: Sparkles },
-    ],
-  },
-  {
-    label: "People & Finance",
-    links: [
-      { href: "/admin/customers", label: "Customers", icon: UserCircle },
-      { href: "/admin/credit", label: "Credit (Khatabook)", icon: BookOpen, shortcut: "Alt+6" },
-      { href: "/admin/party-statements", label: "Party Statements", icon: FileText, shortcut: "Alt+K" },
-      { href: "/admin/expenses", label: "Expenses", icon: Receipt, shortcut: "Alt+E" },
-      { href: "/admin/users", label: "Users & Roles", icon: Wallet },
-    ],
-  },
-  {
-    label: "System",
-    links: [
-      { href: "/admin/settings", label: "Settings", icon: Settings },
-      { href: "/admin/settings#printer", label: "Printer", icon: Printer },
-      { href: "/admin/settings#stamp", label: "Stamp Designer", icon: Stamp },
-      { href: "/admin/backup", label: "Backup", icon: Database },
-    ],
-  },
-];
+    {
+      label: "Overview",
+      links: [
+        { href: "/admin", label: "Dashboard", icon: LayoutDashboard, shortcut: "Alt+0" },
+        { href: "/admin/notifications", label: "Notifications", icon: BellRing },
+        { href: "/admin/reports", label: "Reports", icon: BarChart3, shortcut: "Alt+8" },
+        { href: "/admin/profit-loss", label: "Profit & Loss", icon: TrendingDown, shortcut: "Alt+9" },
+      ],
+    },
+    {
+      label: "Sales",
+      links: [
+        { href: "/admin/pos", label: "POS Billing", icon: Monitor, shortcut: "Alt+1" },
+        {
+          href: "/admin/quick-pos",
+          label: "Quick Billing",
+          icon: Zap,
+          shortcut: "Alt+F",
+          badgeTag: "QUICK",
+        },
+        { href: "/admin/agency-billing", label: "Agency Billing", icon: FileSpreadsheet, shortcut: "Alt+2" },
+        { href: "/admin/sales-history", label: "Sales History", icon: FileStack, shortcut: "Alt+4" },
+        { href: "/admin/orders", label: "Online Orders", icon: ShoppingCart, shortcut: "Alt+O" },
+        { href: "/admin/sales-returns", label: "Sales Returns", icon: RotateCcw, shortcut: "Alt+5" },
+        { href: "/admin/refunds", label: "Refunds", icon: Wallet2 },
+        { href: "/admin/cash-closing", label: "Cash Closing", icon: Banknote, shortcut: "Alt+C" },
+      ],
+    },
+    {
+      label: "Inventory",
+      links: [
+        { href: "/admin/inventory", label: "Inventory", icon: Warehouse, shortcut: "Alt+7" },
+        { href: "/admin/inventory/quick-stock", label: "Quick Stock Inward", icon: ScanBarcode, shortcut: "Alt+Q" },
+        { href: "/admin/inventory/price-checker", label: "Price & Stock Check", icon: Tag },
+        { href: "/admin/stock-history", label: "Stock History", icon: History },
+        { href: "/admin/stock-adjustment", label: "Stock Adjustment", icon: SlidersHorizontal },
+        { href: "/admin/dead-stock", label: "Dead Stock", icon: Archive },
+        { href: "/admin/barcode-labels", label: "Barcode Labels", icon: Printer, shortcut: "Alt+B" },
+        { href: "/admin/expiry", label: "Expiry", icon: CalendarClock, shortcut: "Alt+X" },
+        { href: "/admin/reorder", label: "Reorder AI", icon: Sparkles },
+      ],
+    },
+    {
+      label: "Purchasing",
+      links: [
+        { href: "/admin/purchases", label: "Purchases", icon: Truck, shortcut: "Alt+3" },
+        { href: "/admin/purchase-returns", label: "Purchase Returns", icon: Undo2, shortcut: "Alt+J" },
+        { href: "/admin/suppliers", label: "Suppliers", icon: Building2 },
+      ],
+    },
+    {
+      label: "Catalog",
+      links: [
+        { href: "/admin/products", label: "Products", icon: Package, shortcut: "Alt+M" },
+        { href: "/admin/products/spreadsheet", label: "Excel Grid Product Add", icon: FileSpreadsheet },
+        { href: "/admin/products/import", label: "Bulk Import (CSV)", icon: FileSpreadsheet },
+        { href: "/admin/categories", label: "Categories", icon: FolderTree },
+      ],
+    },
+    {
+      label: "Offers & Banners",
+      links: [
+        { href: "/admin/products?tab=offers", label: "Deals & Offers", icon: Tag },
+        { href: "/admin/products?tab=banners", label: "Home Page Banners", icon: Sparkles },
+      ],
+    },
+    {
+      label: "People & Finance",
+      links: [
+        { href: "/admin/customers", label: "Customers", icon: UserCircle },
+        { href: "/admin/credit", label: "Credit (Khatabook)", icon: BookOpen, shortcut: "Alt+6" },
+        { href: "/admin/party-statements", label: "Party Statements", icon: FileText, shortcut: "Alt+K" },
+        { href: "/admin/expenses", label: "Expenses", icon: Receipt, shortcut: "Alt+E" },
+        { href: "/admin/users", label: "Users & Roles", icon: Wallet },
+      ],
+    },
+    {
+      label: "System",
+      links: [
+        { href: "/admin/settings", label: "Settings", icon: Settings },
+        { href: "/admin/settings#printer", label: "Printer", icon: Printer },
+        { href: "/admin/settings#stamp", label: "Stamp Designer", icon: Stamp },
+        { href: "/admin/backup", label: "Backup", icon: Database },
+      ],
+    },
+  ];
 
 interface AdminSidebarProps {
   className?: string;
@@ -174,6 +175,8 @@ export function AdminSidebar({
   const searchParams = useSearchParams();
   const router = useRouter();
   const { profile } = useAuth();
+  const { settings } = useStoreSettings();
+  const customLogo = settings?.store_logo_url?.trim() || "";
   const portalLabel = getRolePortalLabel(profile?.role);
   const canViewOrders = canAccessAdminRoute(profile?.role, "/admin/orders");
   const { soundEnabled, setSoundEnabled, newOrderCount, testNotification } =
@@ -208,20 +211,34 @@ export function AdminSidebar({
       >
         <div
           className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-green-200 bg-white p-0.5 shadow-sm"
-          title={collapsed ? APP_NAME : undefined}
+          title={collapsed ? settings?.store_name || APP_NAME : undefined}
         >
-          <Image
-            src="/logo.png"
-            alt={APP_NAME}
-            width={36}
-            height={36}
-            className="h-full w-full rounded-full object-contain"
-          />
+          {customLogo ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={customLogo}
+              alt={settings?.store_name || APP_NAME}
+              onError={(e) => {
+                if (!e.currentTarget.src.endsWith("/logo.png")) {
+                  e.currentTarget.src = "/logo.png";
+                }
+              }}
+              className="h-full w-full rounded-full object-contain"
+            />
+          ) : (
+            <Image
+              src="/logo.png"
+              alt={APP_NAME}
+              width={36}
+              height={36}
+              className="h-full w-full rounded-full object-contain"
+            />
+          )}
         </div>
         {!collapsed && (
           <div className="min-w-0 flex-1">
             <span className="block truncate text-sm font-bold leading-tight text-green-900">
-              {APP_NAME}
+              {settings?.store_name || APP_NAME}
             </span>
             <span className="block text-[10px] font-semibold uppercase tracking-wider text-green-600">
               {portalLabel}

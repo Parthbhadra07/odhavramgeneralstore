@@ -321,6 +321,7 @@ function buildSystematicDocumentHtml(
   const effectiveStoreName = config.storeName || APP_NAME;
   const effectiveStoreAddress = config.storeAddress || STORE_ADDRESS;
   const effectiveStorePhone = config.storePhone || STORE_PHONE;
+  const effectiveLogoUrl = config.storeLogoUrl?.trim() || "";
 
   const shopStampHtml = includeStamp
     ? buildShopStampSvgHtml({
@@ -368,9 +369,18 @@ function buildSystematicDocumentHtml(
       <table class="header-table" style="border:0">
         <tr>
           <td style="vertical-align:top">
-            <h1 class="store-title">${effectiveStoreName}</h1>
-            <p class="store-sub">${effectiveStoreAddress}</p>
-            <p class="store-sub">Contact: ${effectiveStorePhone} • Daily Fresh Grocery &amp; Provisions</p>
+            <div style="display:flex;align-items:center;gap:10px;">
+              ${
+                effectiveLogoUrl
+                  ? `<img src="${effectiveLogoUrl.replace(/"/g, "&quot;")}" alt="" style="height:42px;width:42px;object-fit:contain;border-radius:6px;border:1px solid #e5e7eb;padding:2px;background:#fff;" onerror="this.style.display='none'" />`
+                  : ""
+              }
+              <div>
+                <h1 class="store-title">${effectiveStoreName}</h1>
+                <p class="store-sub">${effectiveStoreAddress}</p>
+                <p class="store-sub">Contact: ${effectiveStorePhone} • Daily Fresh Grocery &amp; Provisions</p>
+              </div>
+            </div>
           </td>
           <td class="doc-badge-box" style="vertical-align:top">
             <div class="doc-title">${config.docTitle}</div>

@@ -6,6 +6,11 @@ import {
   STORE_UPI_ID,
 } from "@/lib/constants";
 import type { StoreSettings } from "@/types/erp";
+import {
+  DEFAULT_STAMP_PREFS,
+  setStampPrefs,
+  syncStampPrefsFromStoreSettings,
+} from "@/utils/stamp-prefs";
 
 const DEFAULT_SETTINGS: Omit<StoreSettings, "id" | "created_at" | "updated_at"> = {
   store_name: APP_NAME,
@@ -30,12 +35,77 @@ const DEFAULT_SETTINGS: Omit<StoreSettings, "id" | "created_at" | "updated_at"> 
   bank_account_no: "391700050900006",
   bank_ifsc: "TMBL0000391",
   bank_branch: null,
-  invoice_terms: "1. GOODS ONCE SOLD WILL NOT BE ACCEPTED.\n2. CHEQUE RETURN CHARGES RS.500 WILL BE TAKEN EXTRA.\n3. ALL DISPUTES SUBJECT TO LOCAL JURISDICTION.",
+  invoice_terms:
+    "1. GOODS ONCE SOLD WILL NOT BE ACCEPTED.\n2. CHEQUE RETURN CHARGES RS.500 WILL BE TAKEN EXTRA.\n3. ALL DISPUTES SUBJECT TO LOCAL JURISDICTION.",
+  stamp_prefs: null,
 };
+
+const OPTIONAL_MIGRATION_COLUMNS = [
+  "stamp_prefs",
+  "active_financial_year",
+  "enable_loyalty_points",
+  "loyalty_point_value",
+  "loyalty_points_per_100",
+  "loyalty_min_points_redeem",
+  "gemini_api_key",
+  "bank_name",
+  "bank_account_no",
+  "bank_ifsc",
+  "bank_branch",
+  "invoice_terms",
+  "gst_number",
+  "currency",
+  "default_gst_percentage",
+];
 
 let cachedSettings: StoreSettings | null = null;
 let cacheTime = 0;
 const CACHE_TTL = 60_000;
+
+function extractMissingColumnName(message: string): string | null {
+  const pgrstMatch = message.match(/Could not find the '([^']+)' column/i);
+  if (pgrstMatch?.[1]) return pgrstMatch[1];
+  const pgMatch = message.match(/column "([^"]+)" of relation/i);
+  if (pgMatch?.[1]) return pgMatch[1];
+  const pgPlainMatch = message.match(/column ([a-zA-Z0-9_]+) of relation/i);
+  if (pgPlainMatch?.[1]) return pgPlainMatch[1];
+  return null;
+}
+
+function readLocalOverrides(): Record<string, unknown> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem("erp_store_settings_overrides");
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalOverrides(overrides: Record<string, unknown>) {
+  if (typeof window === "undefined") return;
+  try {
+    if (Object.keys(overrides).length === 0) {
+      localStorage.removeItem("erp_store_settings_overrides");
+    } else {
+      localStorage.setItem(
+        "erp_store_settings_overrides",
+        JSON.stringify(overrides)
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function emitSettingsChanged(settings: StoreSettings) {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("ogs-store-settings-changed", { detail: settings })
+    );
+  } catch {}
+}
 
 export const settingsService = {
   getDefaults(): Omit<StoreSettings, "id" | "created_at" | "updated_at"> {
@@ -70,21 +140,21 @@ export const settingsService = {
       };
     }
 
-    // Merge any client-side overrides (e.g. if database schema migration is pending)
     if (typeof window !== "undefined") {
       try {
         const storedKey = localStorage.getItem("gemini_api_key");
         if (storedKey && !merged.gemini_api_key) {
           merged.gemini_api_key = storedKey;
         }
-        const overridesRaw = localStorage.getItem("erp_store_settings_overrides");
-        if (overridesRaw) {
-          const overrides = JSON.parse(overridesRaw);
-          merged = { ...merged, ...overrides };
+        const overrides = readLocalOverrides();
+        if (Object.keys(overrides).length > 0) {
+          merged = { ...merged, ...(overrides as Partial<StoreSettings>) };
         }
       } catch {
         // ignore localStorage read issues
       }
+      // Sync local stamp prefs from DB only if no unsynced local stamp changes exist
+      syncStampPrefsFromStoreSettings(merged.stamp_prefs);
     }
 
     cachedSettings = merged;
@@ -100,106 +170,122 @@ export const settingsService = {
     const supabase = requireClient();
     const current = await this.get();
 
-    // Persist API key and loyalty settings in localStorage as fallback
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && updates.gemini_api_key !== undefined) {
       try {
-        if (updates.gemini_api_key !== undefined) {
-          if (updates.gemini_api_key) {
-            localStorage.setItem("gemini_api_key", updates.gemini_api_key);
-          } else {
-            localStorage.removeItem("gemini_api_key");
-          }
-        }
-        const overridesRaw = localStorage.getItem("erp_store_settings_overrides");
-        const existingOverrides = overridesRaw ? JSON.parse(overridesRaw) : {};
-        localStorage.setItem(
-          "erp_store_settings_overrides",
-          JSON.stringify({ ...existingOverrides, ...updates })
-        );
-      } catch {
-        // ignore storage errors
-      }
-    }
-
-    const baseColumns = new Set([
-      "store_name",
-      "store_mobile",
-      "store_address",
-      "store_logo_url",
-      "gst_number",
-      "currency",
-      "default_gst_percentage",
-      "upi_id",
-      "upi_merchant_name",
-      "enable_upi_qr",
-      "receipt_header_text",
-      "receipt_footer_text",
-      "receipt_width",
-      "bank_name",
-      "bank_account_no",
-      "bank_ifsc",
-      "bank_branch",
-      "invoice_terms",
-    ]);
-
-    if (current.id === "default") {
-      try {
-        const { data, error } = await supabase
-          .from("settings")
-          .insert({ ...DEFAULT_SETTINGS, ...updates })
-          .select("*")
-          .single();
-        if (error) throw error;
-        cachedSettings = { ...DEFAULT_SETTINGS, ...(data as StoreSettings), ...updates };
-      } catch (err: unknown) {
-        const msg = String((err as { message?: string })?.message || "");
-        if (msg.includes("column") || msg.includes("schema cache")) {
-          // Retry inserting with base columns only
-          const filtered: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(updates)) {
-            if (baseColumns.has(k)) filtered[k] = v;
-          }
-          await supabase.from("settings").insert({ ...DEFAULT_SETTINGS, ...filtered });
+        if (updates.gemini_api_key) {
+          localStorage.setItem("gemini_api_key", updates.gemini_api_key);
         } else {
-          throw err;
+          localStorage.removeItem("gemini_api_key");
         }
-        cachedSettings = { ...current, ...updates };
-      }
-      cacheTime = Date.now();
-      return cachedSettings;
+      } catch {}
     }
 
-    try {
-      const { data, error } = await supabase
+    // Ensure we locate real row id if cachedSettings had "default"
+    let targetId = current.id;
+    if (targetId === "default") {
+      const { data: existingRow } = await supabase
         .from("settings")
-        .update({ ...updates, updated_at: new Date().toISOString() })
-        .eq("id", current.id)
-        .select("*")
-        .single();
-      if (error) throw error;
-      cachedSettings = { ...current, ...(data as StoreSettings), ...updates };
-    } catch (err: unknown) {
-      const msg = String((err as { message?: string })?.message || "");
-      if (msg.includes("column") || msg.includes("schema cache")) {
-        // Retry updating with only standard base columns
-        const filtered: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(updates)) {
-          if (baseColumns.has(k)) filtered[k] = v;
-        }
-        if (Object.keys(filtered).length > 0) {
-          await supabase
-            .from("settings")
-            .update({ ...filtered, updated_at: new Date().toISOString() })
-            .eq("id", current.id);
-        }
-      } else {
-        throw err;
+        .select("id")
+        .limit(1)
+        .maybeSingle();
+      if (existingRow?.id) {
+        targetId = existingRow.id;
       }
-      cachedSettings = { ...current, ...updates };
     }
 
+    let payload: Record<string, unknown> =
+      targetId === "default"
+        ? { ...DEFAULT_SETTINGS, ...updates }
+        : { ...updates, updated_at: new Date().toISOString() };
+
+    const strippedColumns = new Set<string>();
+    let savedRow: StoreSettings | null = null;
+
+    // Try DB save, gracefully stripping only missing migration columns
+    for (let attempt = 0; attempt <= OPTIONAL_MIGRATION_COLUMNS.length; attempt++) {
+      const query =
+        targetId === "default"
+          ? supabase.from("settings").insert(payload).select("*").single()
+          : supabase
+              .from("settings")
+              .update(payload)
+              .eq("id", targetId)
+              .select("*")
+              .single();
+
+      const { data, error } = await query;
+      if (!error && data) {
+        savedRow = data as StoreSettings;
+        break;
+      }
+
+      const msg = String(error?.message || "");
+      const code = String(error?.code || "");
+      const isSchemaError =
+        code === "PGRST204" ||
+        code === "42703" ||
+        msg.includes("column") ||
+        msg.includes("schema cache");
+
+      if (!isSchemaError) {
+        throw error || new Error("Failed to save store settings");
+      }
+
+      const missingCol = extractMissingColumnName(msg);
+      if (missingCol && missingCol in payload) {
+        strippedColumns.add(missingCol);
+        const nextPayload = { ...payload };
+        delete nextPayload[missingCol];
+        payload = nextPayload;
+        continue;
+      }
+
+      // Fallback: strip the next un-stripped optional migration column
+      const nextOptional = OPTIONAL_MIGRATION_COLUMNS.find((c) => c in payload);
+      if (nextOptional) {
+        strippedColumns.add(nextOptional);
+        const nextPayload = { ...payload };
+        delete nextPayload[nextOptional];
+        payload = nextPayload;
+        continue;
+      }
+
+      throw error;
+    }
+
+    // Reconcile localStorage overrides:
+    // - Clear keys confirmed persisted in DB row
+    // - Keep keys stripped due to pending DB migrations
+    const nextOverrides = { ...readLocalOverrides() };
+    for (const key of Object.keys(updates)) {
+      if (strippedColumns.has(key)) {
+        nextOverrides[key] = (updates as Record<string, unknown>)[key];
+      } else if (savedRow && key in savedRow) {
+        delete nextOverrides[key];
+      } else {
+        nextOverrides[key] = (updates as Record<string, unknown>)[key];
+      }
+    }
+    writeLocalOverrides(nextOverrides);
+
+    if (updates.stamp_prefs !== undefined) {
+      setStampPrefs(updates.stamp_prefs ?? DEFAULT_STAMP_PREFS, {
+        markSynced: !strippedColumns.has("stamp_prefs"),
+        markPending: strippedColumns.has("stamp_prefs"),
+      });
+    }
+
+    const merged: StoreSettings = {
+      ...DEFAULT_SETTINGS,
+      ...current,
+      ...(savedRow ?? {}),
+      ...updates,
+    };
+
+    cachedSettings = merged;
     cacheTime = Date.now();
-    return cachedSettings;
+    emitSettingsChanged(merged);
+    return merged;
   },
 
   clearCache() {
@@ -207,7 +293,11 @@ export const settingsService = {
     cacheTime = 0;
   },
 
-  buildUpiUrl(settings: StoreSettings, amount: number, note?: string): string | null {
+  buildUpiUrl(
+    settings: StoreSettings,
+    amount: number,
+    note?: string
+  ): string | null {
     const upiId = settings.upi_id?.trim() || STORE_UPI_ID;
     if (!upiId) return null;
     const params = new URLSearchParams({
