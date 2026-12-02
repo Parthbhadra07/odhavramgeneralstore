@@ -21,8 +21,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION public.is_erp_staff()
 RETURNS BOOLEAN AS $$
-BEGIN
-  RETURN EXISTS (
+  SELECT EXISTS (
     SELECT 1 FROM public.users
     WHERE id = auth.uid()
       AND role::text IN (
@@ -33,28 +32,23 @@ BEGIN
         'stock_purchase_manager',
         'accountant'
       )
-      AND COALESCE(is_active, true) = true
   );
-END;
-$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+$$ LANGUAGE sql SECURITY DEFINER STABLE;
 
 CREATE OR REPLACE FUNCTION public.admin_set_user_role(target_id uuid, new_role text)
-RETURNS json
+RETURNS public.users
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
   actor_role text;
+  result public.users;
 BEGIN
   SELECT role::text INTO actor_role FROM public.users WHERE id = auth.uid();
 
-  IF actor_role IS NULL OR actor_role <> 'super_admin' THEN
-    RAISE EXCEPTION 'Only a Super Admin can change user roles.';
-  END IF;
-
-  IF target_id = auth.uid() AND new_role <> 'super_admin' THEN
-    RAISE EXCEPTION 'Cannot demote your own Super Admin account.';
+  IF actor_role IS DISTINCT FROM 'super_admin' THEN
+    RAISE EXCEPTION 'Only super admin can change user roles';
   END IF;
 
   IF new_role NOT IN (
@@ -69,19 +63,24 @@ BEGIN
     RAISE EXCEPTION 'Invalid role: %', new_role;
   END IF;
 
-  UPDATE public.users
-  SET role = new_role::public.user_role,
-      updated_at = NOW()
-  WHERE id = target_id;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'User not found.';
+  IF target_id = auth.uid() AND new_role IS DISTINCT FROM 'super_admin' THEN
+    RAISE EXCEPTION 'You cannot remove your own super admin role';
   END IF;
 
-  RETURN json_build_object('ok', true, 'id', target_id, 'role', new_role);
+  UPDATE public.users
+  SET role = new_role::public.user_role
+  WHERE id = target_id
+  RETURNING * INTO result;
+
+  IF result IS NULL THEN
+    RAISE EXCEPTION 'User not found';
+  END IF;
+
+  RETURN result;
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.admin_set_user_role(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admin_set_user_role(uuid, text) TO authenticated;
 
 NOTIFY pgrst, 'reload schema';

@@ -39,7 +39,15 @@ BEGIN
     RAISE EXCEPTION 'Only super admin can change user roles';
   END IF;
 
-  IF new_role NOT IN ('customer', 'admin', 'super_admin', 'staff', 'cashier') THEN
+  IF new_role NOT IN (
+    'customer',
+    'admin',
+    'super_admin',
+    'staff',
+    'cashier',
+    'stock_purchase_manager',
+    'accountant'
+  ) THEN
     RAISE EXCEPTION 'Invalid role: %', new_role;
   END IF;
 
