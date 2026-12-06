@@ -355,9 +355,11 @@ export const productService = {
     if (product.image_url !== undefined) row.image_url = product.image_url?.trim() || null;
     if (product.category_id !== undefined) row.category_id = product.category_id || null;
     if (product.featured !== undefined) row.featured = product.featured;
+    if (product.is_active !== undefined) row.is_active = product.is_active;
+    if (product.is_loose !== undefined) row.is_loose = product.is_loose;
     if (product.is_bestseller !== undefined) row.is_bestseller = product.is_bestseller;
     if (product.is_new_arrival !== undefined) row.is_new_arrival = product.is_new_arrival;
-    if (product.sku !== undefined) row.sku = null;
+    if (product.sku !== undefined) row.sku = product.sku?.trim() || null;
     if (product.barcode !== undefined) row.barcode = product.barcode?.trim() || null;
     if (product.brand !== undefined) row.brand = product.brand?.trim() || null;
     if (product.unit !== undefined) row.unit = product.unit?.trim() || "pcs";
@@ -412,6 +414,7 @@ export const productService = {
       delete cleanRow.auto_refill_slot2_time;
       delete cleanRow.last_auto_refilled_slot2_date;
       delete cleanRow.is_loose;
+      delete cleanRow.is_active;
       delete cleanRow.offer_start_date;
       delete cleanRow.offer_end_date;
       const retry = await supabase.from("products").update(cleanRow).eq("id", id).select().single();

@@ -846,6 +846,16 @@ export default function AdminProductsPage() {
           >
             <RefreshCw className="h-3.5 w-3.5 mr-1 text-emerald-600" /> Auto-Refill
           </Button>
+          <Link href="/admin/products/bulk-edit">
+            <Button
+              type="button"
+              variant="outline"
+              className="text-xs border-blue-300 bg-blue-50/70 text-blue-800 hover:bg-blue-100 font-semibold gap-1.5"
+              title="Open Excel-style Bulk Edit Sheet to update prices, MRP, GST, barcodes, categories & stock for all products at once"
+            >
+              <TableIcon className="h-3.5 w-3.5 text-blue-700" /> Bulk Edit Sheet
+            </Button>
+          </Link>
           <Button
             type="button"
             onClick={() => setShowSpreadsheet((s) => !s)}
