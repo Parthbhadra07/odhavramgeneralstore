@@ -222,15 +222,38 @@ export const inventoryService = {
     movementType: "adjustment" | "damaged" | "expired" = "adjustment"
   ) {
     const supabase = requireClient();
-    const { data, error } = await supabase.rpc("apply_stock_movement", {
-      p_product_id: productId,
-      p_quantity: quantity,
-      p_movement_type: movementType,
-      p_reference_type: "manual",
-      p_notes: notes ?? "Manual adjustment",
-    });
-    if (error) throw error;
-    return data as number;
+    if (Number.isInteger(quantity)) {
+      const { data, error } = await supabase.rpc("apply_stock_movement", {
+        p_product_id: productId,
+        p_quantity: quantity,
+        p_movement_type: movementType,
+        p_reference_type: "manual",
+        p_notes: notes ?? "Manual adjustment",
+      });
+      if (error) throw error;
+      return data as number;
+    }
+
+    // Loose / fractional quantity fallback: products.stock is NUMERIC(10,3)
+    const { data: prod, error: fetchErr } = await supabase
+      .from("products")
+      .select("stock")
+      .eq("id", productId)
+      .single();
+    if (fetchErr || !prod) throw fetchErr || new Error("Product not found");
+
+    const before = Number(prod.stock ?? 0);
+    const after = Math.round((before + quantity) * 1000) / 1000;
+    if (after < 0) {
+      throw new Error(`Insufficient stock. Available: ${before}`);
+    }
+
+    const { error: updErr } = await supabase
+      .from("products")
+      .update({ stock: after })
+      .eq("id", productId);
+    if (updErr) throw updErr;
+    return after;
   },
 
   async getStockLedger(limit = 500): Promise<
