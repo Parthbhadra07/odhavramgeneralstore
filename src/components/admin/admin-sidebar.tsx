@@ -125,6 +125,7 @@ const navGroups: {
       label: "Catalog",
       links: [
         { href: "/admin/products", label: "Products", icon: Package, shortcut: "Alt+M" },
+        { href: "/admin/products/catalogue", label: "Product Catalogue", icon: BookOpen },
         { href: "/admin/products/bulk-edit", label: "Bulk Edit Products", icon: SlidersHorizontal },
         { href: "/admin/products/spreadsheet", label: "Excel Grid Product Add", icon: FileSpreadsheet },
         { href: "/admin/products/import", label: "Bulk Import (CSV)", icon: FileSpreadsheet },

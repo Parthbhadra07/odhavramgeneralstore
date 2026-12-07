@@ -36,6 +36,7 @@ import {
   AlertCircle,
   Table as TableIcon,
   Calendar,
+  BookOpen,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -846,6 +847,16 @@ export default function AdminProductsPage() {
           >
             <RefreshCw className="h-3.5 w-3.5 mr-1 text-emerald-600" /> Auto-Refill
           </Button>
+          <Link href="/admin/products/catalogue">
+            <Button
+              type="button"
+              variant="outline"
+              className="text-xs border-rose-300 bg-rose-50/70 text-rose-800 hover:bg-rose-100 font-semibold gap-1.5"
+              title="Auto-generated printable Product Catalogue booklet with photos, names, barcodes & MRP"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-rose-700" /> Product Catalogue
+            </Button>
+          </Link>
           <Link href="/admin/products/bulk-edit">
             <Button
               type="button"
