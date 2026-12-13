@@ -83,7 +83,8 @@ export function BottomNav() {
       }
       p.delete("deals");
       p.delete("featured");
-      router.push(`/products?${p.toString()}`);
+      const qs = p.toString();
+      router.replace(qs ? `/products?${qs}` : "/products", { scroll: false });
     } else {
       router.push("/products?view=categories");
     }
@@ -91,7 +92,11 @@ export function BottomNav() {
 
   const handleOffersClick = (e: React.MouseEvent) => {
     e.preventDefault();
-    router.push("/products?deals=true");
+    if (isProducts) {
+      router.replace("/products?deals=true", { scroll: false });
+    } else {
+      router.push("/products?deals=true");
+    }
   };
 
   return (

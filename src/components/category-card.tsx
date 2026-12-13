@@ -1,4 +1,6 @@
-import NextImage from "next/image";
+"use client";
+
+import { useState } from "react";
 import Link from "next/link";
 import type { Category } from "@/types/database";
 import { cn } from "@/utils/cn";
@@ -11,6 +13,8 @@ interface CategoryCardProps {
 }
 
 export function CategoryCard({ category, className }: CategoryCardProps) {
+  const [imgSrc, setImgSrc] = useState(category.image?.trim() || PLACEHOLDER);
+
   return (
     <Link
       href={`/products?category=${category.id}`}
@@ -20,12 +24,16 @@ export function CategoryCard({ category, className }: CategoryCardProps) {
       )}
     >
       <div className="relative mb-3 h-20 w-20 overflow-hidden rounded-full bg-green-50">
-        <NextImage
-          src={category.image || PLACEHOLDER}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={imgSrc}
           alt={category.name}
-          fill
-          className="object-cover transition-transform group-hover:scale-110"
-          sizes="80px"
+          loading="lazy"
+          decoding="async"
+          onError={() => {
+            if (imgSrc !== PLACEHOLDER) setImgSrc(PLACEHOLDER);
+          }}
+          className="h-full w-full object-cover transition-transform group-hover:scale-110"
         />
       </div>
       <span className="text-center text-sm font-medium text-gray-800 group-hover:text-green-700">

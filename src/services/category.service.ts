@@ -1,18 +1,52 @@
 import { requireClient } from "@/lib/supabase/client";
 import type { Category } from "@/types/database";
 
+const CATEGORY_CACHE_TTL_MS = 120_000;
+let categoriesCache: { data: Category[]; ts: number } | null = null;
+let inFlightCategories: Promise<Category[]> | null = null;
+
 export const categoryService = {
+  getCachedSync(): Category[] | null {
+    return categoriesCache?.data ?? null;
+  },
+
+  invalidateCache() {
+    categoriesCache = null;
+    inFlightCategories = null;
+  },
+
   async getAll(): Promise<Category[]> {
-    const supabase = requireClient();
-    const { data, error } = await supabase
-      .from("categories")
-      .select("*")
-      .order("name");
-    if (error) throw error;
-    return (data ?? []) as Category[];
+    if (categoriesCache && Date.now() - categoriesCache.ts < CATEGORY_CACHE_TTL_MS) {
+      return categoriesCache.data;
+    }
+    if (inFlightCategories) {
+      return inFlightCategories;
+    }
+
+    inFlightCategories = (async () => {
+      try {
+        const supabase = requireClient();
+        const { data, error } = await supabase
+          .from("categories")
+          .select("*")
+          .order("name");
+        if (error) throw error;
+        const rows = (data ?? []) as Category[];
+        categoriesCache = { data: rows, ts: Date.now() };
+        return rows;
+      } finally {
+        inFlightCategories = null;
+      }
+    })();
+
+    return inFlightCategories;
   },
 
   async getBySlug(slug: string): Promise<Category | null> {
+    if (categoriesCache) {
+      const hit = categoriesCache.data.find((c) => c.slug === slug);
+      if (hit) return hit;
+    }
     const supabase = requireClient();
     const { data, error } = await supabase
       .from("categories")
@@ -31,6 +65,7 @@ export const categoryService = {
       .select()
       .single();
     if (error) throw error;
+    categoryService.invalidateCache();
     return data as Category;
   },
 
@@ -43,6 +78,7 @@ export const categoryService = {
       .select()
       .single();
     if (error) throw error;
+    categoryService.invalidateCache();
     return data as Category;
   },
 
@@ -50,5 +86,6 @@ export const categoryService = {
     const supabase = requireClient();
     const { error } = await supabase.from("categories").delete().eq("id", id);
     if (error) throw error;
+    categoryService.invalidateCache();
   },
 };

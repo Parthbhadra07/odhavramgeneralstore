@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import Link from "next/link";
 import { ProductImage } from "@/components/product-image";
 import { ImageModal } from "@/components/ui/image-modal";
@@ -26,18 +26,23 @@ interface ProductCardProps {
   className?: string;
 }
 
-export function ProductCard({ product, className }: ProductCardProps) {
+export const ProductCard = memo(function ProductCard({ product, className }: ProductCardProps) {
   const isLoose = isLooseProduct(product);
-  const looseOptions = isLoose ? getLooseWeightOptions(product) : [];
+  const looseOptions = useMemo(
+    () => (isLoose ? getLooseWeightOptions(product) : []),
+    [isLoose, product]
+  );
   const [selectedLooseQty, setSelectedLooseQty] = useState<number>(() =>
     isLoose ? getDefaultLooseQty(product) : 1
   );
   const [showImageModal, setShowImageModal] = useState(false);
-  const { items, addItem, updateQuantity, removeItem } = useCartStore();
+  const inCartQty = useCartStore(
+    (s) => s.items.find((i) => i.productId === product.id)?.quantity ?? 0
+  );
+  const addItem = useCartStore((s) => s.addItem);
+  const updateQuantity = useCartStore((s) => s.updateQuantity);
+  const removeItem = useCartStore((s) => s.removeItem);
   const { user } = useAuth();
-
-  const currentItem = items.find((i) => i.productId === product.id);
-  const inCartQty = currentItem ? currentItem.quantity : 0;
 
   const handleAddToCart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -117,7 +122,7 @@ export function ProductCard({ product, className }: ProductCardProps) {
                   e.stopPropagation();
                   setShowImageModal(true);
                 }}
-                className="absolute left-2 bottom-2 rounded-full bg-white/90 p-1.5 text-gray-600 opacity-0 shadow-xs transition-all group-hover:opacity-100 hover:text-green-700 hover:scale-110"
+                className="absolute left-2 bottom-2 rounded-full bg-white/90 p-1.5 text-gray-600 opacity-90 sm:opacity-0 shadow-xs transition-all sm:group-hover:opacity-100 hover:text-green-700 hover:scale-110"
                 aria-label="View photo fit to screen"
                 title="View photo fit to screen"
               >
@@ -128,7 +133,7 @@ export function ProductCard({ product, className }: ProductCardProps) {
             <button
               type="button"
               onClick={handleWishlist}
-              className="absolute right-2 top-2 rounded-full bg-white/90 p-1.5 text-gray-600 opacity-0 shadow-xs transition-opacity group-hover:opacity-100 hover:text-red-500"
+              className="absolute right-2 top-2 rounded-full bg-white/90 p-1.5 text-gray-600 opacity-90 sm:opacity-0 shadow-xs transition-opacity sm:group-hover:opacity-100 hover:text-red-500"
               aria-label="Add to wishlist"
             >
               <Heart className="h-4 w-4" />
@@ -288,4 +293,4 @@ export function ProductCard({ product, className }: ProductCardProps) {
       )}
     </>
   );
-}
+});

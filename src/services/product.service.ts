@@ -94,8 +94,73 @@ function toProductRow(
   };
 }
 
+const ACTIVE_CATALOG_TTL_MS = 60_000;
+let activeCatalogCache: { data: Product[]; ts: number } | null = null;
+let inFlightActiveCatalog: Promise<Product[]> | null = null;
+
 export const productService = {
+  getCachedCatalogSync(): Product[] | null {
+    return activeCatalogCache?.data ?? null;
+  },
+
+  invalidateCache() {
+    activeCatalogCache = null;
+    inFlightActiveCatalog = null;
+  },
+
   async getAll(filters: ProductFilters = {}): Promise<Product[]> {
+    // Fast path for customer storefront: share & reuse a single active catalog fetch
+    if (!filters.includeInactive) {
+      if (
+        activeCatalogCache &&
+        Date.now() - activeCatalogCache.ts < ACTIVE_CATALOG_TTL_MS
+      ) {
+        return applyProductFilters(activeCatalogCache.data, filters);
+      }
+
+      if (!inFlightActiveCatalog) {
+        inFlightActiveCatalog = (async () => {
+          try {
+            const supabase = requireClient();
+            const { data, error } = await supabase
+              .from("products")
+              .select("*, categories(id, name, slug, image)")
+              .neq("is_active", false)
+              .order("created_at", { ascending: false });
+            if (error) throw error;
+
+            const products = ((data ?? []) as Product[]).map((p) => {
+              const { startDate, endDate } = getProductOfferDates(p);
+              return {
+                ...p,
+                offer_start_date: p.offer_start_date || startDate,
+                offer_end_date: p.offer_end_date || endDate,
+              };
+            });
+
+            activeCatalogCache = { data: products, ts: Date.now() };
+            saveProductCatalog(products);
+            return products;
+          } catch (err) {
+            if (isOfflineError(err)) {
+              const cached = await loadProductCatalog();
+              if (cached?.length) {
+                const list = cached as Product[];
+                activeCatalogCache = { data: list, ts: Date.now() };
+                return list;
+              }
+            }
+            throw err;
+          } finally {
+            inFlightActiveCatalog = null;
+          }
+        })();
+      }
+
+      const fullCatalog = await inFlightActiveCatalog;
+      return applyProductFilters(fullCatalog, filters);
+    }
+
     const supabase = requireClient();
     let query = supabase
       .from("products")
@@ -336,6 +401,7 @@ export const productService = {
       }
       throw new Error(error.message);
     }
+    productService.invalidateCache();
     return data as Product;
   },
 
@@ -457,6 +523,7 @@ export const productService = {
       }
       throw new Error(error.message);
     }
+    productService.invalidateCache();
     return data as Product;
   },
 
@@ -473,6 +540,7 @@ export const productService = {
         p_force: options?.force ?? false,
       });
       if (!error && data) {
+        productService.invalidateCache();
         removeProductFromCatalog(id);
         const res = data as { success?: boolean; action?: string; message?: string };
         return {
@@ -532,6 +600,7 @@ export const productService = {
           .update({ is_active: false })
           .eq("id", id);
         if (!updateError) {
+          productService.invalidateCache();
           removeProductFromCatalog(id);
           return {
             success: true,
@@ -543,6 +612,7 @@ export const productService = {
       throw new Error(error.message || "Failed to delete product");
     }
 
+    productService.invalidateCache();
     removeProductFromCatalog(id);
     return {
       success: true,
@@ -555,6 +625,7 @@ export const productService = {
     const supabase = requireClient();
     const { error } = await supabase.from("products").update({ is_active: true }).eq("id", id);
     if (error) throw new Error(error.message || "Failed to restore product");
+    productService.invalidateCache();
     return {
       success: true,
       message: "Product restored to active catalog.",
@@ -568,17 +639,33 @@ function applyProductFilters(
 ): Product[] {
   let list = [...products];
   if (filters.category) {
-    list = list.filter((p) => p.category_id === filters.category);
+    const catNeedle = filters.category.trim().toLowerCase();
+    list = list.filter((p) => {
+      if (p.category_id === filters.category) return true;
+      if (p.categories?.id === filters.category) return true;
+      if (p.categories?.slug?.toLowerCase() === catNeedle) return true;
+      if (p.categories?.name?.toLowerCase().includes(catNeedle)) return true;
+      return false;
+    });
   }
   if (filters.featured) {
-    const feat = list.filter((p) => p.featured || (p.mrp && p.mrp > p.price));
+    const feat = list.filter((p) => p.featured === true);
     if (feat.length > 0) {
       list = feat;
+    } else {
+      const discounted = list.filter((p) => p.mrp && p.mrp > p.price);
+      if (discounted.length > 0) list = discounted;
     }
   }
-  if (filters.search) {
-    const q = filters.search.toLowerCase();
-    list = list.filter((p) => p.name.toLowerCase().includes(q));
+  if (filters.search && filters.search.trim()) {
+    const q = filters.search.toLowerCase().trim();
+    list = list.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.brand?.toLowerCase().includes(q) ||
+        p.barcode?.toLowerCase().includes(q) ||
+        p.categories?.name?.toLowerCase().includes(q)
+    );
   }
   if (filters.minPrice !== undefined) {
     list = list.filter((p) => p.price >= filters.minPrice!);

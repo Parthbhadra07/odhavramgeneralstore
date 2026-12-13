@@ -15,15 +15,21 @@ const CATALOG_TS_KEY = "ogs-catalog-cache-ts";
 export function saveProductCatalog(products: (Product | ErpProduct)[]) {
   if (typeof window === "undefined") return;
 
-  // Save to IndexedDB for large, durable storage
-  void idbSaveProducts(products as ErpProduct[]).catch(() => {});
+  // Defer IDB & localStorage serialization so category/tab switches stay 60fps
+  const persist = () => {
+    void idbSaveProducts(products as ErpProduct[]).catch(() => {});
+    try {
+      localStorage.setItem(CATALOG_KEY, JSON.stringify(products.slice(0, 300)));
+      localStorage.setItem(CATALOG_TS_KEY, String(Date.now()));
+    } catch {
+      // quota exceeded — IndexedDB handles full storage
+    }
+  };
 
-  // Also save in localStorage as lightweight fallback
-  try {
-    localStorage.setItem(CATALOG_KEY, JSON.stringify(products.slice(0, 300)));
-    localStorage.setItem(CATALOG_TS_KEY, String(Date.now()));
-  } catch {
-    // quota exceeded — IndexedDB will handle the rest
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(persist, { timeout: 1500 });
+  } else {
+    setTimeout(persist, 0);
   }
 }
 

@@ -28,7 +28,7 @@ export function Footer() {
   return (
     <footer
       className={cn(
-        "mt-auto border-t border-green-100 bg-green-900 text-green-50",
+        "mt-auto border-t border-green-100 bg-green-900 text-green-50 pb-20 md:pb-0",
         isProductsPage && "hidden md:block"
       )}
     >

@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { ProductImage } from "@/components/product-image";
 import { ImageModal } from "@/components/ui/image-modal";
 import { formatPrice } from "@/utils/format";
+import { formatQuantityLabel, isLooseProduct } from "@/utils/loose-qty";
 import { AddToCartButton } from "@/features/products/add-to-cart-button";
 import { Badge } from "@/components/ui/badge";
 import { productService } from "@/services/product.service";
@@ -51,7 +52,7 @@ export function ProductDetailClient() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
+    <div className="container mx-auto px-4 py-8 pb-24 md:pb-8">
       {offline && (
         <p className="mb-4 rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-900">
           Offline — product details from cache.
@@ -87,12 +88,31 @@ export function ProductDetailClient() {
             </Badge>
           )}
           <h1 className="text-3xl font-bold text-gray-900">{product.name}</h1>
-          <p className="mt-4 text-3xl font-bold text-green-700">
-            {formatPrice(product.price)}
-          </p>
+          <div className="mt-4 flex flex-wrap items-baseline gap-3">
+            <p className="text-3xl font-bold text-green-700">
+              {formatPrice(product.price)}
+              {isLooseProduct(product) && (
+                <span className="ml-1 text-base font-medium text-gray-500">
+                  / {product.unit || "kg"}
+                </span>
+              )}
+            </p>
+            {product.mrp && product.mrp > product.price && (
+              <>
+                <span className="text-lg text-gray-400 line-through">
+                  {formatPrice(product.mrp)}
+                </span>
+                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                  {Math.round(((product.mrp - product.price) / product.mrp) * 100)}% OFF
+                </span>
+              </>
+            )}
+          </div>
           <p className="mt-2 text-sm text-gray-600">
             {product.stock > 0 ? (
-              <span className="text-green-600">{product.stock} in stock</span>
+              <span className="text-green-600">
+                {formatQuantityLabel(product.stock, product)} in stock
+              </span>
             ) : (
               <span className="text-red-600">Out of stock</span>
             )}

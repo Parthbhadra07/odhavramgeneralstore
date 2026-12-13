@@ -180,8 +180,8 @@ export function AddToCartButton({ product }: { product: Product }) {
         <button
           type="button"
           onClick={() => setQuantity(Math.min(product.stock, quantity + 1))}
-          className="p-3 hover:bg-gray-50"
-          disabled={product.stock <= 0}
+          className="p-3 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
+          disabled={product.stock <= 0 || quantity >= product.stock}
         >
           <Plus className="h-4 w-4" />
         </button>

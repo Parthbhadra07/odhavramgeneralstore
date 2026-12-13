@@ -45,11 +45,6 @@ export function DealsAdvertisementBanner() {
   useEffect(() => {
     setMounted(true);
     setNowTimestamp(Date.now());
-    // 1-second ticker for live timers; expired banners are immediately filtered out from home page
-    const interval = setInterval(() => {
-      setNowTimestamp(Date.now());
-    }, 1000);
-    return () => clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -83,6 +78,15 @@ export function DealsAdvertisementBanner() {
     }
     return true;
   });
+
+  // Only tick countdown timer when at least one banner is visible
+  useEffect(() => {
+    if (!config.enabled || activeBanners.length === 0) return;
+    const interval = setInterval(() => {
+      setNowTimestamp(Date.now());
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [config.enabled, activeBanners.length]);
 
   // Autoplay rotation every 6 seconds if multiple banners exist
   useEffect(() => {

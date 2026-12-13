@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, memo } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -143,6 +143,282 @@ interface MobileCatalogViewProps {
   onSortChange: (sort?: ProductSort) => void;
 }
 
+const MOBILE_BATCH_SIZE = 32;
+const CATEGORY_PLACEHOLDER = "/images/category-placeholder.svg";
+
+interface MobileProductCardProps {
+  product: Product;
+  isWishlisted: boolean;
+  deliveryText: string;
+  onToggleWishlist: (productId: string, e: React.MouseEvent) => void;
+  onPreviewImage: (info: { url: string; name: string; price?: number }) => void;
+}
+
+const MobileProductCard = memo(function MobileProductCard({
+  product,
+  isWishlisted,
+  deliveryText,
+  onToggleWishlist,
+  onPreviewImage,
+}: MobileProductCardProps) {
+  const inCartQty = useCartStore(
+    (s) => s.items.find((i) => i.productId === product.id)?.quantity ?? 0
+  );
+  const addItem = useCartStore((s) => s.addItem);
+  const updateQuantity = useCartStore((s) => s.updateQuantity);
+  const removeItem = useCartStore((s) => s.removeItem);
+
+  const isLoose = isLooseProduct(product);
+  const looseOptions = useMemo(
+    () => (isLoose ? getLooseWeightOptions(product) : []),
+    [isLoose, product]
+  );
+  const [selectedLooseQty, setSelectedLooseQty] = useState<number>(() =>
+    isLoose ? getDefaultLooseQty(product) : 1
+  );
+
+  let discountPercent = 0;
+  if (product.mrp && product.mrp > product.price) {
+    discountPercent = Math.round(((product.mrp - product.price) / product.mrp) * 100);
+  }
+
+  return (
+    <article className="group relative flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-2.5 shadow-2xs transition-shadow hover:shadow-md">
+      <div className="relative">
+        <button
+          type="button"
+          onClick={(e) => onToggleWishlist(product.id, e)}
+          className="absolute -top-1 -right-1 z-10 rounded-full p-1 text-gray-400 hover:text-red-500 transition active:scale-125"
+          aria-label="Wishlist"
+        >
+          <Heart
+            className={cn(
+              "h-4 w-4 transition-colors",
+              isWishlisted ? "fill-red-500 text-red-500" : "text-gray-400"
+            )}
+          />
+        </button>
+
+        <div className="relative aspect-square w-full max-h-36 sm:max-h-40 overflow-hidden rounded-xl bg-white border border-gray-100 flex items-center justify-center p-1.5">
+          {inCartQty > 0 && (
+            <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 rounded-full bg-blue-700 px-2 py-0.5 text-[10px] font-black text-white shadow-sm ring-1.5 ring-white">
+              <Check className="h-2.5 w-2.5 stroke-[3]" />
+              <span>{formatQuantityLabel(inCartQty, product)} in cart</span>
+            </div>
+          )}
+
+          <Link
+            href={`/products/view?slug=${encodeURIComponent(product.slug)}`}
+            className="h-full w-full flex items-center justify-center"
+          >
+            {product.image_url ? (
+              <img
+                src={product.image_url}
+                alt={product.name}
+                className="max-h-full max-w-full w-auto h-auto object-contain transition-transform group-hover:scale-105"
+                loading="lazy"
+                decoding="async"
+                onError={(e) => {
+                  (e.currentTarget as HTMLElement).style.display = "none";
+                }}
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center text-gray-300">
+                <ShoppingBag className="h-8 w-8 text-gray-300" />
+              </div>
+            )}
+          </Link>
+
+          {product.image_url && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onPreviewImage({
+                  url: product.image_url!,
+                  name: product.name,
+                  price: product.price,
+                });
+              }}
+              className="absolute bottom-1 right-1 p-1 rounded-md bg-white/90 text-gray-500 hover:text-green-700 shadow-2xs backdrop-blur-2xs transition"
+              title="Fit to screen photo preview"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-1.5 flex items-center justify-between gap-1">
+        {isLoose && product.stock > 0 ? (
+          <select
+            value={
+              inCartQty > 0
+                ? looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001)
+                  ? String(inCartQty)
+                  : ""
+                : String(selectedLooseQty)
+            }
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              if (!val || val <= 0) return;
+              if (inCartQty > 0) {
+                updateQuantity(product.id, val);
+              } else {
+                setSelectedLooseQty(val);
+              }
+            }}
+            aria-label={`Select weight for ${product.name}`}
+            className="max-w-[74px] rounded-md border border-blue-200 bg-blue-50/70 px-1 py-0.5 text-[10.5px] font-bold text-blue-900 focus:outline-none"
+          >
+            {inCartQty > 0 &&
+              !looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001) && (
+                <option value="">{formatQuantityLabel(inCartQty, product)}</option>
+              )}
+            {looseOptions.map((opt) => (
+              <option key={opt.value} value={String(opt.value)}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-[11px] font-medium text-gray-500 truncate">
+            {product.unit ? `1 ${product.unit}` : "pcs"}
+          </span>
+        )}
+
+        {product.stock <= 0 ? (
+          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold text-gray-400">
+            Out of Stock
+          </span>
+        ) : inCartQty === 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (product.stock <= 0) {
+                toast.error(`"${product.name}" is currently out of stock`);
+                return;
+              }
+              const qtyToAdd = isLoose ? selectedLooseQty : 1;
+              if (qtyToAdd > product.stock + 0.0001) {
+                toast.error(`Only ${formatQuantityLabel(product.stock, product)} available in stock!`);
+                return;
+              }
+              addItem(product, qtyToAdd);
+              toast.success(
+                `Added ${isLoose ? formatQuantityLabel(qtyToAdd, product) + " of " : ""}${product.name} to cart`
+              );
+            }}
+            className="rounded-lg border-2 border-blue-600 bg-blue-50/70 px-2.5 py-1 text-xs font-black text-blue-900 shadow-2xs hover:bg-blue-600 hover:text-white transition-all active:scale-95 flex items-center gap-0.5"
+          >
+            <span>ADD</span>
+            <Plus className="h-3 w-3 stroke-[3]" />
+          </button>
+        ) : (
+          <div className="flex items-center rounded-lg bg-blue-700 px-1 py-0.5 text-white shadow-xs gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (isLoose) {
+                  const next = stepLooseQty(inCartQty, -1, product.stock);
+                  if (next <= 0) removeItem(product.id);
+                  else updateQuantity(product.id, next);
+                } else if (inCartQty <= 1) {
+                  removeItem(product.id);
+                } else {
+                  updateQuantity(product.id, inCartQty - 1);
+                }
+              }}
+              className="p-1 hover:bg-blue-800 rounded transition"
+              aria-label="Decrease"
+            >
+              <Minus className="h-3 w-3 stroke-[3]" />
+            </button>
+            <span className="min-w-3 text-center text-[10.5px] font-black whitespace-nowrap">
+              {formatQuantityLabel(inCartQty, product)}
+            </span>
+            <button
+              type="button"
+              disabled={inCartQty >= product.stock}
+              onClick={() => {
+                if (inCartQty >= product.stock) {
+                  toast.error(
+                    `Only ${formatQuantityLabel(product.stock, product)} available in stock!`
+                  );
+                  return;
+                }
+                const next = isLoose
+                  ? stepLooseQty(inCartQty, 1, product.stock)
+                  : inCartQty + 1;
+                updateQuantity(product.id, next);
+              }}
+              className={cn(
+                "p-1 rounded transition",
+                inCartQty >= product.stock
+                  ? "opacity-40 cursor-not-allowed"
+                  : "hover:bg-blue-800"
+              )}
+              aria-label="Increase"
+              title={
+                inCartQty >= product.stock
+                  ? `Maximum stock limit reached (${product.stock})`
+                  : "Increase quantity"
+              }
+            >
+              <Plus className="h-3 w-3 stroke-[3]" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-1">
+        <div className="flex items-baseline gap-1.5 flex-wrap">
+          <span className="text-sm font-extrabold text-blue-950">
+            {formatPrice(
+              isLoose
+                ? product.price * (inCartQty > 0 ? inCartQty : selectedLooseQty)
+                : product.price
+            )}
+          </span>
+          {product.mrp && product.mrp > product.price && (
+            <span className="text-[11px] text-gray-400 line-through">
+              {formatPrice(
+                isLoose
+                  ? product.mrp * (inCartQty > 0 ? inCartQty : selectedLooseQty)
+                  : product.mrp
+              )}
+            </span>
+          )}
+        </div>
+        {isLoose && (
+          <span className="block text-[10px] font-medium text-gray-400">
+            {formatPrice(product.price)}/{product.unit || "kg"}
+          </span>
+        )}
+        {discountPercent > 0 && (
+          <span className="inline-block text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded leading-tight">
+            {discountPercent}% off
+          </span>
+        )}
+      </div>
+
+      <Link
+        href={`/products/view?slug=${encodeURIComponent(product.slug)}`}
+        className="mt-1 text-xs font-semibold text-gray-900 line-clamp-2 leading-snug hover:text-blue-700"
+        title={product.name}
+      >
+        {product.name}
+      </Link>
+
+      <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-gray-500">
+        <Zap className="h-3 w-3 text-blue-600 fill-blue-500 shrink-0" />
+        <span className="truncate">{deliveryText}</span>
+      </div>
+    </article>
+  );
+});
+
 export function MobileCatalogView({
   products,
   categories,
@@ -161,25 +437,41 @@ export function MobileCatalogView({
   const { user } = useAuth();
   const { settings } = useStoreSettings();
   const customLogo = settings?.store_logo_url?.trim() || "";
-  const { items: cartItems, addItem, updateQuantity, removeItem } = useCartStore();
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const rightPaneRef = useRef<HTMLElement>(null);
+  const loadMoreMobileRef = useRef<HTMLDivElement>(null);
 
   // View state: 'catalog' (split rail + products) or 'categories' (grouped categories grid)
   const isCategoriesTab = searchParams.get("view") === "categories";
   const [activeView, setActiveView] = useState<"catalog" | "categories">(
     isCategoriesTab ? "categories" : "catalog"
   );
+  const [visibleCount, setVisibleCount] = useState(MOBILE_BATCH_SIZE);
   const [previewImage, setPreviewImage] = useState<{
     url: string;
     name: string;
     price?: number;
   } | null>(null);
-  const [looseChoices, setLooseChoices] = useState<Record<string, number>>({});
 
   useEffect(() => {
     setActiveView(searchParams.get("view") === "categories" ? "categories" : "catalog");
   }, [searchParams]);
+
+  const switchViewTab = useCallback(
+    (tab: "catalog" | "categories") => {
+      setActiveView(tab);
+      const params = new URLSearchParams(searchParams.toString());
+      if (tab === "categories") {
+        params.set("view", "categories");
+      } else {
+        params.delete("view");
+      }
+      const qs = params.toString();
+      router.replace(qs ? `/products?${qs}` : "/products", { scroll: false });
+    },
+    [router, searchParams]
+  );
 
   // Auto-focus search if requested via URL param (e.g. from bottom nav or homepage search)
   useEffect(() => {
@@ -391,38 +683,44 @@ export function MobileCatalogView({
     }
   }, [user?.id]);
 
-  const toggleWishlist = async (productId: string, e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!user) {
-      toast.info("Please sign in to save items to your wishlist");
-      router.push("/auth/login");
-      return;
-    }
+  const toggleWishlist = useCallback(
+    async (productId: string, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!user) {
+        toast.info("Please sign in to save items to your wishlist");
+        router.push("/auth/login");
+        return;
+      }
 
-    const next = new Set(wishlistSet);
-    if (next.has(productId)) {
-      next.delete(productId);
-      setWishlistSet(next);
-      try {
-        await wishlistService.remove(user.id, productId);
-        toast.info("Removed from wishlist");
-      } catch {
-        next.add(productId);
-        setWishlistSet(new Set(next));
-      }
-    } else {
-      next.add(productId);
-      setWishlistSet(next);
-      try {
-        await wishlistService.add(user.id, productId);
-        toast.success("Saved to wishlist!");
-      } catch {
-        next.delete(productId);
-        setWishlistSet(new Set(next));
-      }
-    }
-  };
+      setWishlistSet((prev) => {
+        const next = new Set(prev);
+        if (next.has(productId)) {
+          next.delete(productId);
+          wishlistService
+            .remove(user.id, productId)
+            .then(() => toast.info("Removed from wishlist"))
+            .catch(() => {
+              setWishlistSet((cur) => new Set(cur).add(productId));
+            });
+        } else {
+          next.add(productId);
+          wishlistService
+            .add(user.id, productId)
+            .then(() => toast.success("Saved to wishlist!"))
+            .catch(() => {
+              setWishlistSet((cur) => {
+                const reverted = new Set(cur);
+                reverted.delete(productId);
+                return reverted;
+              });
+            });
+        }
+        return next;
+      });
+    },
+    [user, router]
+  );
 
   // Distinct Brands
   const availableBrands = useMemo(() => {
@@ -510,6 +808,46 @@ export function MobileCatalogView({
     selectedSort,
   ]);
 
+  // Reset scroll position and visible batch when category, tab, or filter changes
+  useEffect(() => {
+    setVisibleCount(MOBILE_BATCH_SIZE);
+    if (rightPaneRef.current) {
+      rightPaneRef.current.scrollTop = 0;
+    }
+  }, [
+    localCategory,
+    isFeatured,
+    activeView,
+    localSearch,
+    selectedBrand,
+    onlyInStock,
+    onlyLoose,
+    priceRange,
+    selectedSort,
+  ]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreMobileRef.current;
+    if (!sentinel || visibleCount >= filteredProducts.length || activeView !== "catalog") return;
+    if (typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => prev + MOBILE_BATCH_SIZE);
+        }
+      },
+      { root: rightPaneRef.current, rootMargin: "320px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCount, filteredProducts.length, activeView]);
+
   // Voice Search Handler
   const startVoiceSearch = () => {
     if (typeof window === "undefined") return;
@@ -544,46 +882,32 @@ export function MobileCatalogView({
     }
   };
 
-  // Grouped Categories for Categories Tab View
+  // Grouped Categories for Categories Tab View (non-overlapping sections)
   const groupedCategories = useMemo(() => {
-    const fresh = categories.filter((c) =>
-      /fruit|veg|fresh|dairy|milk|bread|bakery|egg|batter/i.test(c.name)
+    const assigned = new Set<string>();
+    const take = (re: RegExp) =>
+      categories.filter((c) => {
+        if (assigned.has(c.id)) return false;
+        if (re.test(c.name)) {
+          assigned.add(c.id);
+          return true;
+        }
+        return false;
+      });
+
+    const fresh = take(/fruit|veg|fresh|dairy|milk|bread|bakery|egg|batter/i);
+    const packaged = take(
+      /snack|biscuit|cookie|chip|chocolate|sweet|namkeen|drink|juice|beverage/i
     );
-    const packaged = categories.filter((c) =>
-      /snack|biscuit|cookie|chip|chocolate|sweet|namkeen|drink|juice|beverage/i.test(c.name)
-    );
-    const staples = categories.filter((c) =>
-      /atta|flour|rice|grain|dal|pulse|oil|ghee|spice|masala|sugar|salt/i.test(c.name)
-    );
-    const household = categories.filter(
-      (c) =>
-        !fresh.includes(c) &&
-        !packaged.includes(c) &&
-        !staples.includes(c)
-    );
+    const staples = take(/atta|flour|rice|grain|dal|pulse|oil|ghee|spice|masala|sugar|salt/i);
+    const remaining = categories.filter((c) => !assigned.has(c.id));
 
     return [
-      {
-        id: "fresh",
-        title: "Fresh & Daily",
-        items: fresh.length > 0 ? fresh : categories.slice(0, 4),
-      },
-      {
-        id: "packaged",
-        title: "Biscuits, Drinks & Packaged Foods",
-        items: packaged.length > 0 ? packaged : categories.slice(4, 8),
-      },
-      {
-        id: "staples",
-        title: "Grains, Atta, Dal & Cooking Oils",
-        items: staples.length > 0 ? staples : categories.slice(8, 12),
-      },
-      {
-        id: "household",
-        title: "Household & Personal Care",
-        items: household.length > 0 ? household : categories.slice(12),
-      },
-    ];
+      { id: "fresh", title: "Fresh & Daily", items: fresh },
+      { id: "packaged", title: "Biscuits, Drinks & Packaged Foods", items: packaged },
+      { id: "staples", title: "Grains, Atta, Dal & Cooking Oils", items: staples },
+      { id: "household", title: "Household & General Essentials", items: remaining },
+    ].filter((g) => g.items.length > 0);
   }, [categories]);
 
   // Navigate to category in catalog view and clear view=categories
@@ -701,7 +1025,7 @@ export function MobileCatalogView({
         <div className="flex items-center gap-1 bg-gray-100 p-0.5 rounded-xl">
           <button
             type="button"
-            onClick={() => setActiveView("catalog")}
+            onClick={() => switchViewTab("catalog")}
             className={cn(
               "flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all",
               activeView === "catalog"
@@ -714,7 +1038,7 @@ export function MobileCatalogView({
           </button>
           <button
             type="button"
-            onClick={() => setActiveView("categories")}
+            onClick={() => switchViewTab("categories")}
             className={cn(
               "flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all",
               activeView === "categories"
@@ -821,6 +1145,12 @@ export function MobileCatalogView({
                       alt={cat.name}
                       className="h-full w-full object-cover"
                       loading="lazy"
+                      decoding="async"
+                      onError={(e) => {
+                        if (!e.currentTarget.src.endsWith(CATEGORY_PLACEHOLDER)) {
+                          e.currentTarget.src = CATEGORY_PLACEHOLDER;
+                        }
+                      }}
                     />
                   </div>
                   <span className="mt-1 text-[10px] leading-tight line-clamp-2 px-0.5 font-medium">
@@ -832,7 +1162,10 @@ export function MobileCatalogView({
           </aside>
 
           {/* RIGHT PRODUCT FEED (Scrolls independently) */}
-          <main className="flex-1 h-full min-w-0 overflow-y-auto overscroll-contain px-2 pt-2 pb-28 bg-gray-50/40 touch-pan-y">
+          <main
+            ref={rightPaneRef}
+            className="flex-1 h-full min-w-0 overflow-y-auto overscroll-contain px-2 pt-2 pb-28 bg-gray-50/40 touch-pan-y"
+          >
             {/* Top filter strip: [ Filters ] [ Brands ⌄ ] [ Sort ☰ ] */}
             <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-xs pb-2 pt-0.5 flex items-center gap-1.5 overflow-x-auto scrollbar-none text-xs border-b border-gray-100 mb-1.5">
               {/* Filters Button */}
@@ -979,279 +1312,31 @@ export function MobileCatalogView({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2 mt-1">
-                {filteredProducts.map((product) => {
-                  const cartItem = cartItems.find((i) => i.productId === product.id);
-                  const inCartQty = cartItem ? cartItem.quantity : 0;
-                  const isLoose = isLooseProduct(product);
-                  const looseOptions = isLoose ? getLooseWeightOptions(product) : [];
-                  const selectedLooseQty = isLoose
-                    ? looseChoices[product.id] ?? getDefaultLooseQty(product)
-                    : 1;
-                  const isWishlisted = wishlistSet.has(product.id);
-
-                  // Calculate discount %
-                  let discountPercent = 0;
-                  if (product.mrp && product.mrp > product.price) {
-                    discountPercent = Math.round(
-                      ((product.mrp - product.price) / product.mrp) * 100
-                    );
-                  }
-
-                  return (
-                    <article
+              <>
+                <div className="grid grid-cols-2 gap-2 mt-1">
+                  {visibleProducts.map((product) => (
+                    <MobileProductCard
                       key={product.id}
-                      className="group relative flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-2.5 shadow-2xs transition-shadow hover:shadow-md"
+                      product={product}
+                      isWishlisted={wishlistSet.has(product.id)}
+                      deliveryText={deliveryInfo.text}
+                      onToggleWishlist={toggleWishlist}
+                      onPreviewImage={setPreviewImage}
+                    />
+                  ))}
+                </div>
+                {visibleCount < filteredProducts.length && (
+                  <div ref={loadMoreMobileRef} className="py-4 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + MOBILE_BATCH_SIZE)}
+                      className="rounded-full border border-blue-200 bg-white px-4 py-1.5 text-[11px] font-bold text-blue-800 shadow-2xs hover:bg-blue-50"
                     >
-                      {/* Top Image & Wishlist Container */}
-                      <div className="relative">
-                        {/* Wishlist Heart Button */}
-                        <button
-                          type="button"
-                          onClick={(e) => toggleWishlist(product.id, e)}
-                          className="absolute -top-1 -right-1 z-10 rounded-full p-1 text-gray-400 hover:text-red-500 transition active:scale-125"
-                          aria-label="Wishlist"
-                        >
-                          <Heart
-                            className={cn(
-                              "h-4 w-4 transition-colors",
-                              isWishlisted ? "fill-red-500 text-red-500" : "text-gray-400"
-                            )}
-                          />
-                        </button>
-
-                        {/* Product Photo (Fit to screen & proportional) */}
-                        <div className="relative aspect-square w-full max-h-36 sm:max-h-40 overflow-hidden rounded-xl bg-white border border-gray-100 flex items-center justify-center p-1.5">
-                          {/* Number of items added badge over the product card */}
-                          {inCartQty > 0 && (
-                            <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 rounded-full bg-blue-700 px-2 py-0.5 text-[10px] font-black text-white shadow-sm ring-1.5 ring-white">
-                              <Check className="h-2.5 w-2.5 stroke-[3]" />
-                              <span>{formatQuantityLabel(inCartQty, product)} in cart</span>
-                            </div>
-                          )}
-
-                          <Link
-                            href={`/products/view?slug=${encodeURIComponent(product.slug)}`}
-                            className="h-full w-full flex items-center justify-center"
-                          >
-                            {product.image_url ? (
-                              <img
-                                src={product.image_url}
-                                alt={product.name}
-                                className="max-h-full max-w-full w-auto h-auto object-contain transition-transform group-hover:scale-105"
-                                loading="lazy"
-                                onError={(e) => {
-                                  (e.currentTarget as HTMLElement).style.display = "none";
-                                }}
-                              />
-                            ) : (
-                              <div className="flex flex-col items-center justify-center text-gray-300">
-                                <ShoppingBag className="h-8 w-8 text-gray-300" />
-                              </div>
-                            )}
-                          </Link>
-
-                          {/* Quick Fit-to-screen photo preview */}
-                          {product.image_url && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setPreviewImage({
-                                  url: product.image_url!,
-                                  name: product.name,
-                                  price: product.price,
-                                });
-                              }}
-                              className="absolute bottom-1 right-1 p-1 rounded-md bg-white/90 text-gray-500 hover:text-green-700 shadow-2xs backdrop-blur-2xs transition"
-                              title="Fit to screen photo preview"
-                            >
-                              <Maximize2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Pagination indicator dots */}
-                        <div className="mt-1 flex items-center justify-center gap-1">
-                          <span className="h-1 w-2 rounded-full bg-gray-400"></span>
-                          <span className="h-1 w-1 rounded-full bg-gray-200"></span>
-                          <span className="h-1 w-1 rounded-full bg-gray-200"></span>
-                        </div>
-                      </div>
-
-                      {/* Unit & ADD Button */}
-                      <div className="mt-1.5 flex items-center justify-between gap-1">
-                        {isLoose && product.stock > 0 ? (
-                          <select
-                            value={
-                              inCartQty > 0
-                                ? looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001)
-                                  ? String(inCartQty)
-                                  : ""
-                                : String(selectedLooseQty)
-                            }
-                            onChange={(e) => {
-                              const val = Number(e.target.value);
-                              if (!val || val <= 0) return;
-                              if (inCartQty > 0) {
-                                updateQuantity(product.id, val);
-                              } else {
-                                setLooseChoices((prev) => ({ ...prev, [product.id]: val }));
-                              }
-                            }}
-                            aria-label={`Select weight for ${product.name}`}
-                            className="max-w-[74px] rounded-md border border-blue-200 bg-blue-50/70 px-1 py-0.5 text-[10.5px] font-bold text-blue-900 focus:outline-none"
-                          >
-                            {inCartQty > 0 &&
-                              !looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001) && (
-                                <option value="">
-                                  {formatQuantityLabel(inCartQty, product)}
-                                </option>
-                              )}
-                            {looseOptions.map((opt) => (
-                              <option key={opt.value} value={String(opt.value)}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="text-[11px] font-medium text-gray-500 truncate">
-                            {product.unit ? `1 ${product.unit}` : "pcs"}
-                          </span>
-                        )}
-
-                        {/* ADD BUTTON OR STEPPER (Branded Website Green/Blue) */}
-                        {product.stock <= 0 ? (
-                          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold text-gray-400">
-                            Out of Stock
-                          </span>
-                        ) : inCartQty === 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (product.stock <= 0) {
-                                toast.error(`"${product.name}" is currently out of stock`);
-                                return;
-                              }
-                              const qtyToAdd = isLoose ? selectedLooseQty : 1;
-                              addItem(product, qtyToAdd);
-                              toast.success(
-                                `Added ${isLoose ? formatQuantityLabel(qtyToAdd, product) + " of " : ""}${product.name} to cart`
-                              );
-                            }}
-                            className="rounded-lg border-2 border-blue-600 bg-blue-50/70 px-2.5 py-1 text-xs font-black text-blue-900 shadow-2xs hover:bg-blue-600 hover:text-white transition-all active:scale-95 flex items-center gap-0.5"
-                          >
-                            <span>ADD</span>
-                            <Plus className="h-3 w-3 stroke-[3]" />
-                          </button>
-                        ) : (
-                          <div className="flex items-center rounded-lg bg-blue-700 px-1 py-0.5 text-white shadow-xs gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isLoose) {
-                                  const next = stepLooseQty(inCartQty, -1, product.stock);
-                                  if (next <= 0) removeItem(product.id);
-                                  else updateQuantity(product.id, next);
-                                } else if (inCartQty <= 1) {
-                                  removeItem(product.id);
-                                } else {
-                                  updateQuantity(product.id, inCartQty - 1);
-                                }
-                              }}
-                              className="p-1 hover:bg-blue-800 rounded transition"
-                              aria-label="Decrease"
-                            >
-                              <Minus className="h-3 w-3 stroke-[3]" />
-                            </button>
-                            <span className="min-w-3 text-center text-[10.5px] font-black whitespace-nowrap">
-                              {formatQuantityLabel(inCartQty, product)}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={inCartQty >= product.stock}
-                              onClick={() => {
-                                if (inCartQty >= product.stock) {
-                                  toast.error(
-                                    `Only ${formatQuantityLabel(product.stock, product)} available in stock!`
-                                  );
-                                  return;
-                                }
-                                const next = isLoose
-                                  ? stepLooseQty(inCartQty, 1, product.stock)
-                                  : inCartQty + 1;
-                                updateQuantity(product.id, next);
-                              }}
-                              className={cn(
-                                "p-1 rounded transition",
-                                inCartQty >= product.stock
-                                  ? "opacity-40 cursor-not-allowed"
-                                  : "hover:bg-blue-800"
-                              )}
-                              aria-label="Increase"
-                              title={
-                                inCartQty >= product.stock
-                                  ? `Maximum stock limit reached (${product.stock})`
-                                  : "Increase quantity"
-                              }
-                            >
-                              <Plus className="h-3 w-3 stroke-[3]" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Pricing Row */}
-                      <div className="mt-1">
-                        <div className="flex items-baseline gap-1.5 flex-wrap">
-                          <span className="text-sm font-extrabold text-blue-950">
-                            {formatPrice(
-                              isLoose
-                                ? product.price * (inCartQty > 0 ? inCartQty : selectedLooseQty)
-                                : product.price
-                            )}
-                          </span>
-                          {product.mrp && product.mrp > product.price && (
-                            <span className="text-[11px] text-gray-400 line-through">
-                              {formatPrice(
-                                isLoose
-                                  ? product.mrp * (inCartQty > 0 ? inCartQty : selectedLooseQty)
-                                  : product.mrp
-                              )}
-                            </span>
-                          )}
-                        </div>
-                        {isLoose && (
-                          <span className="block text-[10px] font-medium text-gray-400">
-                            {formatPrice(product.price)}/{product.unit || "kg"}
-                          </span>
-                        )}
-                        {discountPercent > 0 && (
-                          <span className="inline-block text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded leading-tight">
-                            {discountPercent}% off
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Product Title */}
-                      <Link
-                        href={`/products/view?slug=${encodeURIComponent(product.slug)}`}
-                        className="mt-1 text-xs font-semibold text-gray-900 line-clamp-2 leading-snug hover:text-blue-700"
-                        title={product.name}
-                      >
-                        {product.name}
-                      </Link>
-
-                      {/* Dynamic Realistic Delivery Badge */}
-                      <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-gray-500">
-                        <Zap className="h-3 w-3 text-blue-600 fill-blue-500 shrink-0" />
-                        <span className="truncate">{deliveryInfo.text}</span>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
+                      Show More ({filteredProducts.length - visibleCount} more)
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </main>
         </div>
@@ -1287,6 +1372,12 @@ export function MobileCatalogView({
                               alt={cat.name}
                               className="h-full w-full object-contain transition-transform group-hover:scale-105"
                               loading="lazy"
+                              decoding="async"
+                              onError={(e) => {
+                                if (!e.currentTarget.src.endsWith(CATEGORY_PLACEHOLDER)) {
+                                  e.currentTarget.src = CATEGORY_PLACEHOLDER;
+                                }
+                              }}
                             />
                           </div>
                           <span className="mt-1 text-[11px] font-semibold text-gray-800 line-clamp-2 leading-tight">

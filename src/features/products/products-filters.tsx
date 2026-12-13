@@ -25,11 +25,12 @@ export function ProductsFilters({ categories }: ProductsFiltersProps) {
     const params = new URLSearchParams(searchParams.toString());
     if (value) params.set(key, value);
     else params.delete(key);
-    router.push(`/products?${params.toString()}`);
+    const qs = params.toString();
+    router.replace(qs ? `/products?${qs}` : "/products", { scroll: false });
   };
 
   const clearAllFilters = () => {
-    router.push("/products");
+    router.replace("/products", { scroll: false });
   };
 
   return (

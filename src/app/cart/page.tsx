@@ -66,7 +66,7 @@ export default function CartPage() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-6 sm:py-8 max-w-5xl">
+    <div className="container mx-auto px-4 py-6 pb-24 sm:py-8 md:pb-8 max-w-5xl">
       {/* Top Header */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
         <div>
