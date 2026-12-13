@@ -38,6 +38,13 @@ import { useStoreSettings } from "@/hooks/use-store-settings";
 import { wishlistService } from "@/services/wishlist.service";
 import { addressService } from "@/services/address.service";
 import { formatPrice } from "@/utils/format";
+import {
+  formatQuantityLabel,
+  getDefaultLooseQty,
+  getLooseWeightOptions,
+  isLooseProduct,
+  stepLooseQty,
+} from "@/utils/loose-qty";
 import { APP_NAME, APP_SHORT_NAME } from "@/lib/constants";
 import type { Product, Category, ProductSort, Address } from "@/types/database";
 import { cn } from "@/utils/cn";
@@ -168,6 +175,7 @@ export function MobileCatalogView({
     name: string;
     price?: number;
   } | null>(null);
+  const [looseChoices, setLooseChoices] = useState<Record<string, number>>({});
 
   useEffect(() => {
     setActiveView(searchParams.get("view") === "categories" ? "categories" : "catalog");
@@ -975,6 +983,11 @@ export function MobileCatalogView({
                 {filteredProducts.map((product) => {
                   const cartItem = cartItems.find((i) => i.productId === product.id);
                   const inCartQty = cartItem ? cartItem.quantity : 0;
+                  const isLoose = isLooseProduct(product);
+                  const looseOptions = isLoose ? getLooseWeightOptions(product) : [];
+                  const selectedLooseQty = isLoose
+                    ? looseChoices[product.id] ?? getDefaultLooseQty(product)
+                    : 1;
                   const isWishlisted = wishlistSet.has(product.id);
 
                   // Calculate discount %
@@ -1013,7 +1026,7 @@ export function MobileCatalogView({
                           {inCartQty > 0 && (
                             <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 rounded-full bg-blue-700 px-2 py-0.5 text-[10px] font-black text-white shadow-sm ring-1.5 ring-white">
                               <Check className="h-2.5 w-2.5 stroke-[3]" />
-                              <span>{inCartQty} in cart</span>
+                              <span>{formatQuantityLabel(inCartQty, product)} in cart</span>
                             </div>
                           )}
 
@@ -1069,9 +1082,44 @@ export function MobileCatalogView({
 
                       {/* Unit & ADD Button */}
                       <div className="mt-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-medium text-gray-500 truncate">
-                          {product.unit ? `1 ${product.unit}` : "pcs"}
-                        </span>
+                        {isLoose && product.stock > 0 ? (
+                          <select
+                            value={
+                              inCartQty > 0
+                                ? looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001)
+                                  ? String(inCartQty)
+                                  : ""
+                                : String(selectedLooseQty)
+                            }
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (!val || val <= 0) return;
+                              if (inCartQty > 0) {
+                                updateQuantity(product.id, val);
+                              } else {
+                                setLooseChoices((prev) => ({ ...prev, [product.id]: val }));
+                              }
+                            }}
+                            aria-label={`Select weight for ${product.name}`}
+                            className="max-w-[74px] rounded-md border border-blue-200 bg-blue-50/70 px-1 py-0.5 text-[10.5px] font-bold text-blue-900 focus:outline-none"
+                          >
+                            {inCartQty > 0 &&
+                              !looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001) && (
+                                <option value="">
+                                  {formatQuantityLabel(inCartQty, product)}
+                                </option>
+                              )}
+                            {looseOptions.map((opt) => (
+                              <option key={opt.value} value={String(opt.value)}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-[11px] font-medium text-gray-500 truncate">
+                            {product.unit ? `1 ${product.unit}` : "pcs"}
+                          </span>
+                        )}
 
                         {/* ADD BUTTON OR STEPPER (Branded Website Green/Blue) */}
                         {product.stock <= 0 ? (
@@ -1086,20 +1134,27 @@ export function MobileCatalogView({
                                 toast.error(`"${product.name}" is currently out of stock`);
                                 return;
                               }
-                              addItem(product);
-                              toast.success(`Added ${product.name} to cart`);
+                              const qtyToAdd = isLoose ? selectedLooseQty : 1;
+                              addItem(product, qtyToAdd);
+                              toast.success(
+                                `Added ${isLoose ? formatQuantityLabel(qtyToAdd, product) + " of " : ""}${product.name} to cart`
+                              );
                             }}
-                            className="rounded-lg border-2 border-blue-600 bg-blue-50/70 px-3 py-1 text-xs font-black text-blue-900 shadow-2xs hover:bg-blue-600 hover:text-white transition-all active:scale-95 flex items-center gap-0.5"
+                            className="rounded-lg border-2 border-blue-600 bg-blue-50/70 px-2.5 py-1 text-xs font-black text-blue-900 shadow-2xs hover:bg-blue-600 hover:text-white transition-all active:scale-95 flex items-center gap-0.5"
                           >
                             <span>ADD</span>
                             <Plus className="h-3 w-3 stroke-[3]" />
                           </button>
                         ) : (
-                          <div className="flex items-center rounded-lg bg-blue-700 px-1 py-0.5 text-white shadow-xs gap-1.5">
+                          <div className="flex items-center rounded-lg bg-blue-700 px-1 py-0.5 text-white shadow-xs gap-1">
                             <button
                               type="button"
                               onClick={() => {
-                                if (inCartQty <= 1) {
+                                if (isLoose) {
+                                  const next = stepLooseQty(inCartQty, -1, product.stock);
+                                  if (next <= 0) removeItem(product.id);
+                                  else updateQuantity(product.id, next);
+                                } else if (inCartQty <= 1) {
                                   removeItem(product.id);
                                 } else {
                                   updateQuantity(product.id, inCartQty - 1);
@@ -1110,8 +1165,8 @@ export function MobileCatalogView({
                             >
                               <Minus className="h-3 w-3 stroke-[3]" />
                             </button>
-                            <span className="min-w-3 text-center text-xs font-black">
-                              {inCartQty}
+                            <span className="min-w-3 text-center text-[10.5px] font-black whitespace-nowrap">
+                              {formatQuantityLabel(inCartQty, product)}
                             </span>
                             <button
                               type="button"
@@ -1119,11 +1174,14 @@ export function MobileCatalogView({
                               onClick={() => {
                                 if (inCartQty >= product.stock) {
                                   toast.error(
-                                    `Only ${product.stock} items available in stock!`
+                                    `Only ${formatQuantityLabel(product.stock, product)} available in stock!`
                                   );
                                   return;
                                 }
-                                updateQuantity(product.id, inCartQty + 1);
+                                const next = isLoose
+                                  ? stepLooseQty(inCartQty, 1, product.stock)
+                                  : inCartQty + 1;
+                                updateQuantity(product.id, next);
                               }}
                               className={cn(
                                 "p-1 rounded transition",
@@ -1135,7 +1193,7 @@ export function MobileCatalogView({
                               title={
                                 inCartQty >= product.stock
                                   ? `Maximum stock limit reached (${product.stock})`
-                                  : "Add one more"
+                                  : "Increase quantity"
                               }
                             >
                               <Plus className="h-3 w-3 stroke-[3]" />
@@ -1148,14 +1206,27 @@ export function MobileCatalogView({
                       <div className="mt-1">
                         <div className="flex items-baseline gap-1.5 flex-wrap">
                           <span className="text-sm font-extrabold text-blue-950">
-                            {formatPrice(product.price)}
+                            {formatPrice(
+                              isLoose
+                                ? product.price * (inCartQty > 0 ? inCartQty : selectedLooseQty)
+                                : product.price
+                            )}
                           </span>
                           {product.mrp && product.mrp > product.price && (
                             <span className="text-[11px] text-gray-400 line-through">
-                              {formatPrice(product.mrp)}
+                              {formatPrice(
+                                isLoose
+                                  ? product.mrp * (inCartQty > 0 ? inCartQty : selectedLooseQty)
+                                  : product.mrp
+                              )}
                             </span>
                           )}
                         </div>
+                        {isLoose && (
+                          <span className="block text-[10px] font-medium text-gray-400">
+                            {formatPrice(product.price)}/{product.unit || "kg"}
+                          </span>
+                        )}
                         {discountPercent > 0 && (
                           <span className="inline-block text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded leading-tight">
                             {discountPercent}% off

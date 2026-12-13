@@ -9,6 +9,7 @@ import { OrderStatusBadge } from "@/components/orders/order-status-badge";
 import { CustomerDeliveryOtp } from "@/components/orders/customer-delivery-otp";
 import { OnlinePaymentQr } from "@/components/checkout/online-payment-qr";
 import { formatPrice, formatDate } from "@/utils/format";
+import { formatQuantityLabel } from "@/utils/loose-qty";
 import { orderItemsSubtotal, resolveDeliveryCharge } from "@/utils/order-pricing";
 import { PAYMENT_METHOD_LABELS, STORE_PHONE, STORE_PHONE_TEL } from "@/lib/constants";
 import { Button } from "@/components/ui/button";
@@ -98,7 +99,9 @@ function OrderDetailContent() {
               </div>
               <div className="flex-1">
                 <p className="font-medium">{item.products?.name}</p>
-                <p className="text-sm text-gray-600">Qty: {item.quantity}</p>
+                <p className="text-sm text-gray-600">
+                  Qty: {formatQuantityLabel(item.quantity, item.products)}
+                </p>
               </div>
               <p className="font-semibold">{formatPrice(item.price * item.quantity)}</p>
             </li>

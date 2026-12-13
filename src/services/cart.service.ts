@@ -21,10 +21,12 @@ export const cartService = {
       .eq("product_id", productId)
       .maybeSingle();
 
+    const cleanQty = Math.round(quantity * 1000) / 1000;
     if (existing) {
+      const nextQty = Math.round((Number(existing.quantity) + cleanQty) * 1000) / 1000;
       const { data, error } = await supabase
         .from("cart_items")
-        .update({ quantity: existing.quantity + quantity })
+        .update({ quantity: nextQty })
         .eq("id", existing.id)
         .select("*, products(*)")
         .single();
@@ -34,7 +36,40 @@ export const cartService = {
 
     const { data, error } = await supabase
       .from("cart_items")
-      .insert({ user_id: userId, product_id: productId, quantity })
+      .insert({ user_id: userId, product_id: productId, quantity: cleanQty })
+      .select("*, products(*)")
+      .single();
+    if (error) throw error;
+    return data as CartItem;
+  },
+
+  async setProductQuantity(userId: string, productId: string, quantity: number) {
+    const cleanQty = Math.round(quantity * 1000) / 1000;
+    if (cleanQty <= 0) {
+      return this.removeByProduct(userId, productId);
+    }
+    const supabase = requireClient();
+    const { data: existing } = await supabase
+      .from("cart_items")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("product_id", productId)
+      .maybeSingle();
+
+    if (existing) {
+      const { data, error } = await supabase
+        .from("cart_items")
+        .update({ quantity: cleanQty })
+        .eq("id", existing.id)
+        .select("*, products(*)")
+        .single();
+      if (error) throw error;
+      return data as CartItem;
+    }
+
+    const { data, error } = await supabase
+      .from("cart_items")
+      .insert({ user_id: userId, product_id: productId, quantity: cleanQty })
       .select("*, products(*)")
       .single();
     if (error) throw error;
@@ -43,12 +78,13 @@ export const cartService = {
 
   async updateQuantity(itemId: string, quantity: number) {
     const supabase = requireClient();
-    if (quantity <= 0) {
+    const cleanQty = Math.round(quantity * 1000) / 1000;
+    if (cleanQty <= 0) {
       return this.removeItem(itemId);
     }
     const { data, error } = await supabase
       .from("cart_items")
-      .update({ quantity })
+      .update({ quantity: cleanQty })
       .eq("id", itemId)
       .select("*, products(*)")
       .single();
@@ -59,6 +95,16 @@ export const cartService = {
   async removeItem(itemId: string) {
     const supabase = requireClient();
     const { error } = await supabase.from("cart_items").delete().eq("id", itemId);
+    if (error) throw error;
+  },
+
+  async removeByProduct(userId: string, productId: string) {
+    const supabase = requireClient();
+    const { error } = await supabase
+      .from("cart_items")
+      .delete()
+      .eq("user_id", userId)
+      .eq("product_id", productId);
     if (error) throw error;
   },
 

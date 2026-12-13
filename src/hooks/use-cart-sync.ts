@@ -26,6 +26,7 @@ export function useCartSync() {
           emptyCartAfterOrder();
           try {
             await cartService.clearCart(user.id);
+            clearCartClearedAfterOrderFlag();
           } catch {
             // Keep the cleared flag so a later refresh still does not restore items
             return;

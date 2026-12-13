@@ -291,25 +291,35 @@ export const orderService = {
     }
 
     for (const item of params.items) {
+      const qtyRounded = Math.round(Number(item.quantity) * 1000) / 1000;
+      let stockUpdated = false;
       try {
-        await supabase.rpc("apply_stock_movement", {
+        const { error: rpcErr } = await supabase.rpc("apply_stock_movement", {
           p_product_id: item.productId,
-          p_quantity: -item.quantity,
+          p_quantity: -qtyRounded,
           p_movement_type: "online_order",
           p_reference_type: "order",
           p_reference_id: order.id,
           p_notes: `Online order ${orderNumber}`,
         });
+        if (!rpcErr) stockUpdated = true;
       } catch {
+        stockUpdated = false;
+      }
+      if (!stockUpdated) {
         const { data: product } = await supabase
           .from("products")
           .select("stock")
           .eq("id", item.productId)
           .single();
         if (product) {
+          const nextStock = Math.max(
+            0,
+            Math.round((Number(product.stock) - qtyRounded) * 1000) / 1000
+          );
           await supabase
             .from("products")
-            .update({ stock: Math.max(0, product.stock - item.quantity) })
+            .update({ stock: nextStock })
             .eq("id", item.productId);
         }
       }

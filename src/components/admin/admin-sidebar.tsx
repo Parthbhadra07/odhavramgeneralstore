@@ -45,6 +45,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Stamp,
+  Film,
 } from "lucide-react";
 import { APP_NAME } from "@/lib/constants";
 import { cn } from "@/utils/cn";
@@ -137,6 +138,7 @@ const navGroups: {
       links: [
         { href: "/admin/products?tab=offers", label: "Deals & Offers", icon: Tag },
         { href: "/admin/products?tab=banners", label: "Home Page Banners", icon: Sparkles },
+        { href: "/admin/ad-designer", label: "Ad Photo & Video Studio", icon: Film },
       ],
     },
     {

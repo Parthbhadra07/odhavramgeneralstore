@@ -18,18 +18,24 @@ import { toast } from "sonner";
 import { ProductImage } from "@/components/product-image";
 import { useCartStore } from "@/store/cart-store";
 import { formatPrice } from "@/utils/format";
+import {
+  formatQuantityLabel,
+  getLooseWeightOptions,
+  isLooseProduct,
+  stepLooseQty,
+} from "@/utils/loose-qty";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/utils/cn";
 
 export function CartDrawer() {
   const router = useRouter();
-  const { items, isOpen, setOpen, updateQuantity, removeItem, getTotal } =
+  const { items, isOpen, setOpen, updateQuantity, removeItem, clearCart, getTotal, getItemCount } =
     useCartStore();
 
   if (!isOpen) return null;
 
   const total = getTotal();
-  const totalItemCount = items.reduce((acc, i) => acc + i.quantity, 0);
+  const totalItemCount = getItemCount();
 
   // Total savings calculation if MRP exists
   const totalSavings = items.reduce((acc, item) => {
@@ -98,14 +104,29 @@ export function CartDrawer() {
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            className="rounded-full p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition"
-            aria-label="Close cart"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearCart();
+                  toast.success("Cart cleared");
+                }}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 transition"
+                title="Clear all items from cart"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="rounded-full p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition"
+              aria-label="Close cart"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Drawer Scrollable Content */}
@@ -159,6 +180,8 @@ export function CartDrawer() {
               {/* Items List Styled Like Modern Catalogue Cards */}
               <div className="space-y-3">
                 {items.map((item) => {
+                  const loose = isLooseProduct(item.product);
+                  const looseOptions = loose ? getLooseWeightOptions(item.product) : [];
                   const maxStock =
                     item.product && typeof item.product.stock === "number"
                       ? item.product.stock
@@ -195,9 +218,40 @@ export function CartDrawer() {
                         <p className="truncate text-xs sm:text-sm font-bold text-gray-900 leading-snug">
                           {item.product?.name}
                         </p>
-                        <p className="text-[11px] font-medium text-gray-400 mt-0.5">
-                          {item.product?.unit ? `1 ${item.product.unit}` : "Standard"}
-                        </p>
+                        {loose ? (
+                          <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] font-medium text-gray-500">
+                              {formatPrice(item.product?.price ?? 0)}/{item.product?.unit || "kg"}
+                            </span>
+                            <select
+                              value={
+                                looseOptions.some((o) => Math.abs(o.value - item.quantity) < 0.001)
+                                  ? String(item.quantity)
+                                  : ""
+                              }
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (val > 0) updateQuantity(item.productId, val);
+                              }}
+                              className="rounded border border-blue-200 bg-blue-50/70 px-1.5 py-0.5 text-[10.5px] font-bold text-blue-900"
+                            >
+                              {!looseOptions.some((o) => Math.abs(o.value - item.quantity) < 0.001) && (
+                                <option value="">
+                                  {formatQuantityLabel(item.quantity, item.product)}
+                                </option>
+                              )}
+                              {looseOptions.map((opt) => (
+                                <option key={opt.value} value={String(opt.value)}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] font-medium text-gray-400 mt-0.5">
+                            {item.product?.unit ? `1 ${item.product.unit}` : "Standard"}
+                          </p>
+                        )}
 
                         <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
                           <span className="text-sm font-extrabold text-blue-950">
@@ -222,7 +276,15 @@ export function CartDrawer() {
                           <button
                             type="button"
                             onClick={() => {
-                              if (item.quantity <= 1) {
+                              if (loose) {
+                                const next = stepLooseQty(item.quantity, -1, maxStock);
+                                if (next <= 0) {
+                                  removeItem(item.productId);
+                                  toast.success("Item removed from cart");
+                                } else {
+                                  updateQuantity(item.productId, next);
+                                }
+                              } else if (item.quantity <= 1) {
                                 removeItem(item.productId);
                                 toast.success("Item removed from cart");
                               } else {
@@ -234,18 +296,21 @@ export function CartDrawer() {
                           >
                             <Minus className="h-3 w-3 stroke-[3]" />
                           </button>
-                          <span className="min-w-3 text-center text-xs font-black">
-                            {item.quantity}
+                          <span className="min-w-3 text-center text-[11px] font-black whitespace-nowrap">
+                            {formatQuantityLabel(item.quantity, item.product)}
                           </span>
                           <button
                             type="button"
                             disabled={isMaxReached}
                             onClick={() => {
                               if (isMaxReached) {
-                                toast.error(`Only ${maxStock} items available in stock!`);
+                                toast.error(`Only ${formatQuantityLabel(maxStock, item.product)} available in stock!`);
                                 return;
                               }
-                              updateQuantity(item.productId, item.quantity + 1);
+                              const next = loose
+                                ? stepLooseQty(item.quantity, 1, maxStock)
+                                : item.quantity + 1;
+                              updateQuantity(item.productId, next);
                             }}
                             className={cn(
                               "p-1 rounded transition active:scale-90",
@@ -254,7 +319,7 @@ export function CartDrawer() {
                                 : "hover:bg-blue-800"
                             )}
                             aria-label="Increase quantity"
-                            title={isMaxReached ? `Only ${maxStock} in stock` : "Add one more"}
+                            title={isMaxReached ? `Only ${maxStock} in stock` : "Increase quantity"}
                           >
                             <Plus className="h-3 w-3 stroke-[3]" />
                           </button>

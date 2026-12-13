@@ -8,6 +8,13 @@ import { Plus, Minus, Check, Heart, Maximize2 } from "lucide-react";
 import { toast } from "sonner";
 import type { Product } from "@/types/database";
 import { formatPrice } from "@/utils/format";
+import {
+  formatQuantityLabel,
+  getDefaultLooseQty,
+  getLooseWeightOptions,
+  isLooseProduct,
+  stepLooseQty,
+} from "@/utils/loose-qty";
 import { useCartStore } from "@/store/cart-store";
 import { useAuth } from "@/hooks/use-auth";
 import { wishlistService } from "@/services/wishlist.service";
@@ -20,6 +27,11 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product, className }: ProductCardProps) {
+  const isLoose = isLooseProduct(product);
+  const looseOptions = isLoose ? getLooseWeightOptions(product) : [];
+  const [selectedLooseQty, setSelectedLooseQty] = useState<number>(() =>
+    isLoose ? getDefaultLooseQty(product) : 1
+  );
   const [showImageModal, setShowImageModal] = useState(false);
   const { items, addItem, updateQuantity, removeItem } = useCartStore();
   const { user } = useAuth();
@@ -33,12 +45,17 @@ export function ProductCard({ product, className }: ProductCardProps) {
       toast.error("Out of stock");
       return;
     }
-    if (inCartQty >= product.stock) {
-      toast.error(`Only ${product.stock} items available in stock!`);
+    const qtyToAdd = isLoose ? selectedLooseQty : 1;
+    if (inCartQty + qtyToAdd > product.stock + 0.0001) {
+      toast.error(`Only ${formatQuantityLabel(product.stock, product)} available in stock!`);
       return;
     }
-    addItem(product);
-    toast.success("Added to cart");
+    addItem(product, qtyToAdd);
+    toast.success(
+      isLoose
+        ? `Added ${formatQuantityLabel(qtyToAdd, product)} to cart`
+        : "Added to cart"
+    );
   };
 
   const handleWishlist = async (e: React.MouseEvent) => {
@@ -77,7 +94,7 @@ export function ProductCard({ product, className }: ProductCardProps) {
             {inCartQty > 0 && (
               <div className="absolute left-2 top-2 z-10 flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white shadow-md ring-2 ring-white">
                 <Check className="h-3 w-3 stroke-[3]" />
-                <span>{inCartQty} in cart</span>
+                <span>{formatQuantityLabel(inCartQty, product)} in cart</span>
               </div>
             )}
             {product.featured && inCartQty === 0 && (
@@ -128,10 +145,39 @@ export function ProductCard({ product, className }: ProductCardProps) {
             )}
             <p className="mt-2 text-lg font-bold text-green-700">
               {formatPrice(product.price)}
+              {isLoose && (
+                <span className="ml-1 text-xs font-medium text-gray-500">
+                  / {product.unit || "kg"}
+                </span>
+              )}
             </p>
           </div>
         </Link>
-        <div className="px-4 pb-4">
+        <div className="px-4 pb-4 space-y-2">
+          {isLoose && product.stock > 0 && inCartQty === 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {looseOptions.slice(0, 4).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSelectedLooseQty(opt.value);
+                  }}
+                  className={cn(
+                    "rounded-md border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer",
+                    Math.abs(selectedLooseQty - opt.value) < 0.001
+                      ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                      : "border-gray-200 bg-white text-gray-600 hover:border-gray-300"
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {product.stock <= 0 ? (
             <Button size="sm" className="w-full opacity-60" disabled>
               Out of Stock
@@ -143,51 +189,87 @@ export function ProductCard({ product, className }: ProductCardProps) {
               onClick={handleAddToCart}
             >
               <Plus className="h-4 w-4" />
-              Add to Cart
+              {isLoose
+                ? `Add ${formatQuantityLabel(selectedLooseQty, product)} · ${formatPrice(product.price * selectedLooseQty)}`
+                : "Add to Cart"}
             </Button>
           ) : (
-            <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-300 p-1 shadow-2xs">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (inCartQty <= 1) {
-                    removeItem(product.id);
-                    toast.success("Removed from cart");
-                  } else {
-                    updateQuantity(product.id, inCartQty - 1);
-                  }
-                }}
-                className="flex h-7 w-7 items-center justify-center rounded-md bg-white text-emerald-800 shadow-2xs hover:bg-emerald-100 transition active:scale-90"
-                aria-label="Decrease quantity"
-              >
-                <Minus className="h-3.5 w-3.5 stroke-[2.5]" />
-              </button>
-              <span className="text-xs font-black text-emerald-950">
-                {inCartQty} in cart
-              </span>
-              <button
-                type="button"
-                disabled={inCartQty >= product.stock}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (inCartQty >= product.stock) {
-                    toast.error(`Only ${product.stock} items available in stock!`);
-                    return;
-                  }
-                  updateQuantity(product.id, inCartQty + 1);
-                }}
-                className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-md bg-emerald-600 text-white shadow-2xs hover:bg-emerald-700 transition active:scale-90",
-                  inCartQty >= product.stock && "opacity-40 cursor-not-allowed"
-                )}
-                aria-label="Increase quantity"
-                title={inCartQty >= product.stock ? `Max stock (${product.stock})` : "Add one more"}
-              >
-                <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-              </button>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-300 p-1 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (isLoose) {
+                      const next = stepLooseQty(inCartQty, -1, product.stock);
+                      if (next <= 0) {
+                        removeItem(product.id);
+                        toast.success("Removed from cart");
+                      } else {
+                        updateQuantity(product.id, next);
+                      }
+                    } else if (inCartQty <= 1) {
+                      removeItem(product.id);
+                      toast.success("Removed from cart");
+                    } else {
+                      updateQuantity(product.id, inCartQty - 1);
+                    }
+                  }}
+                  className="flex h-7 w-7 items-center justify-center rounded-md bg-white text-emerald-800 shadow-2xs hover:bg-emerald-100 transition active:scale-90"
+                  aria-label="Decrease quantity"
+                >
+                  <Minus className="h-3.5 w-3.5 stroke-[2.5]" />
+                </button>
+                <span className="text-xs font-black text-emerald-950">
+                  {formatQuantityLabel(inCartQty, product)} in cart
+                </span>
+                <button
+                  type="button"
+                  disabled={inCartQty >= product.stock}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (inCartQty >= product.stock) {
+                      toast.error(`Only ${formatQuantityLabel(product.stock, product)} available in stock!`);
+                      return;
+                    }
+                    const next = isLoose
+                      ? stepLooseQty(inCartQty, 1, product.stock)
+                      : inCartQty + 1;
+                    updateQuantity(product.id, next);
+                  }}
+                  className={cn(
+                    "flex h-7 w-7 items-center justify-center rounded-md bg-emerald-600 text-white shadow-2xs hover:bg-emerald-700 transition active:scale-90",
+                    inCartQty >= product.stock && "opacity-40 cursor-not-allowed"
+                  )}
+                  aria-label="Increase quantity"
+                  title={inCartQty >= product.stock ? `Max stock (${product.stock})` : "Increase quantity"}
+                >
+                  <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+                </button>
+              </div>
+              {isLoose && (
+                <select
+                  value={looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001) ? String(inCartQty) : ""}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (val > 0) updateQuantity(product.id, val);
+                  }}
+                  className="w-full rounded-md border border-emerald-200 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-900"
+                >
+                  {!looseOptions.some((o) => Math.abs(o.value - inCartQty) < 0.001) && (
+                    <option value="">
+                      Custom: {formatQuantityLabel(inCartQty, product)}
+                    </option>
+                  )}
+                  {looseOptions.map((opt) => (
+                    <option key={opt.value} value={String(opt.value)}>
+                      Switch to {opt.label} ({formatPrice(product.price * opt.value)})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
         </div>

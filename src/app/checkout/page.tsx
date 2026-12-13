@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { emptyCartAfterOrder, useCartStore } from "@/store/cart-store";
 import { useAuth } from "@/hooks/use-auth";
 import { formatPrice } from "@/utils/format";
+import { formatQuantityLabel } from "@/utils/loose-qty";
 import { CheckoutForm } from "@/components/checkout-form";
 import { Button } from "@/components/ui/button";
 import { addressService } from "@/services/address.service";
@@ -42,7 +43,7 @@ export default function CheckoutPage() {
   const router = useRouter();
   const { user, profile, loading: authLoading } = useAuth();
   const cartHydrated = useCartHydrated();
-  const { items, getTotal, setOpen } = useCartStore();
+  const { items, getTotal, getItemCount, setOpen } = useCartStore();
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [selectedAddress, setSelectedAddress] = useState<string | null>(null);
   const [showNewAddress, setShowNewAddress] = useState(false);
@@ -54,7 +55,7 @@ export default function CheckoutPage() {
   const subtotal = getTotal();
   const delivery = calculateDeliveryCharge(subtotal);
   const total = subtotal + delivery;
-  const totalItemCount = items.reduce((acc, i) => acc + i.quantity, 0);
+  const totalItemCount = getItemCount();
 
   const totalSavings = items.reduce((acc, item) => {
     if (item.product?.mrp && item.product.mrp > (item.product.price ?? 0)) {
@@ -459,7 +460,7 @@ export default function CheckoutPage() {
                             {item.product?.name}
                           </p>
                           <p className="text-[11px] text-gray-500">
-                            Qty: <b className="text-gray-900">{item.quantity}</b> ×{" "}
+                            Qty: <b className="text-gray-900">{formatQuantityLabel(item.quantity, item.product)}</b> ×{" "}
                             {formatPrice(item.product?.price ?? 0)}
                           </p>
                         </div>

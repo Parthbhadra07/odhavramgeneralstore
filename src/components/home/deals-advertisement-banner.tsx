@@ -21,6 +21,11 @@ import {
 } from "@/services/deal-banner.service";
 import { productService } from "@/services/product.service";
 import { formatPrice } from "@/utils/format";
+import {
+  formatQuantityLabel,
+  getDefaultLooseQty,
+  isLooseProduct,
+} from "@/utils/loose-qty";
 import { getOfferTimeRemaining, isOfferActive } from "@/utils/offer-helper";
 import { useCartStore } from "@/store/cart-store";
 import { toast } from "sonner";
@@ -121,15 +126,19 @@ export function DealsAdvertisementBanner() {
       toast.error("Item is out of stock!");
       return;
     }
+    const isLoose = isLooseProduct(product);
+    const stepQty = isLoose ? getDefaultLooseQty(product) : 1;
     const currentItems = useCartStore.getState().items;
     const existing = currentItems.find((i) => i.productId === product.id);
     const inCartQty = existing ? existing.quantity : 0;
-    if (inCartQty >= product.stock) {
-      toast.error(`Only ${product.stock} items available in stock!`);
+    if (inCartQty + stepQty > product.stock + 0.0001) {
+      toast.error(`Only ${formatQuantityLabel(product.stock, product)} available in stock!`);
       return;
     }
-    addItem(product);
-    toast.success(`Added ${product.name} to cart!`);
+    addItem(product, stepQty);
+    toast.success(
+      `Added ${isLoose ? formatQuantityLabel(stepQty, product) + " of " : ""}${product.name} to cart!`
+    );
   };
 
   const handlePrev = (e: React.MouseEvent) => {
@@ -366,7 +375,7 @@ export function DealsAdvertisementBanner() {
                                 {inCartQty > 0 && (
                                   <div className="absolute left-2 top-2 z-10 flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white shadow-xs">
                                     <Check className="h-2.5 w-2.5 stroke-[3]" />
-                                    <span>{inCartQty} in cart</span>
+                                    <span>{formatQuantityLabel(inCartQty, p)} in cart</span>
                                   </div>
                                 )}
 
@@ -411,12 +420,22 @@ export function DealsAdvertisementBanner() {
                                   {inCartQty > 0 ? (
                                     <>
                                       <Check className="h-3 w-3 stroke-[3]" />
-                                      <span>{inCartQty} in Cart (+1)</span>
+                                      <span>
+                                        {formatQuantityLabel(inCartQty, p)} in Cart (+
+                                        {isLooseProduct(p)
+                                          ? formatQuantityLabel(getDefaultLooseQty(p), p)
+                                          : "1"}
+                                        )
+                                      </span>
                                     </>
                                   ) : (
                                     <>
                                       <ShoppingCart className="h-3 w-3" />
-                                      <span>Add</span>
+                                      <span>
+                                        {isLooseProduct(p)
+                                          ? `Add ${formatQuantityLabel(getDefaultLooseQty(p), p)}`
+                                          : "Add"}
+                                      </span>
                                     </>
                                   )}
                                 </button>

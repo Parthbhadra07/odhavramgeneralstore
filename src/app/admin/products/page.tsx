@@ -847,6 +847,16 @@ export default function AdminProductsPage() {
           >
             <RefreshCw className="h-3.5 w-3.5 mr-1 text-emerald-600" /> Auto-Refill
           </Button>
+          <Link href="/admin/ad-designer">
+            <Button
+              type="button"
+              variant="outline"
+              className="text-xs border-purple-300 bg-purple-50/70 text-purple-800 hover:bg-purple-100 font-semibold gap-1.5"
+              title="Design shareable Product Ad Photos & Promo Videos for WhatsApp, Instagram & Reels"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-purple-700" /> Ad Photo &amp; Video
+            </Button>
+          </Link>
           <Link href="/admin/products/catalogue">
             <Button
               type="button"

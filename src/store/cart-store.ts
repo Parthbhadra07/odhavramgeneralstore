@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { LocalCartItem, Product } from "@/types/database";
+import { isLooseProduct, roundLooseQty } from "@/utils/loose-qty";
+import { createClient } from "@/lib/supabase/client";
+import { cartService } from "@/services/cart.service";
 
 const CART_STORAGE_KEY = "freshmart-cart";
 const CART_CLEARED_AFTER_ORDER_KEY = "freshmart-cart-order-cleared";
@@ -40,7 +43,21 @@ function persistEmptyCartToStorage() {
   }
 }
 
-/** Empty the cart in memory, localStorage, and mark it so login sync cannot restore it. */
+async function withSignedInUser(fn: (userId: string) => Promise<void>) {
+  try {
+    const supabase = createClient();
+    if (!supabase) return;
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user?.id) return;
+    await fn(user.id);
+  } catch {
+    // Offline or transient network error; local cart remains source of truth
+  }
+}
+
+/** Empty the cart in memory, localStorage, and mark it so refresh/login sync cannot restore it. */
 export function emptyCartAfterOrder() {
   useCartStore.setState({ items: [], isOpen: false });
   persistEmptyCartToStorage();
@@ -85,42 +102,66 @@ export const useCartStore = create<CartState>()(
           return;
         }
 
-        const allowedQty = Math.min(quantity, Math.max(0, maxStock - currentQty));
+        const allowedQty = roundLooseQty(
+          Math.min(quantity, Math.max(0, maxStock - currentQty))
+        );
         if (allowedQty <= 0) {
           return;
         }
 
+        const nextQty = existing ? roundLooseQty(existing.quantity + allowedQty) : allowedQty;
         if (existing) {
           set({
             items: items.map((i) =>
-              i.productId === product.id
-                ? { ...i, quantity: i.quantity + allowedQty }
-                : i
+              i.productId === product.id ? { ...i, quantity: nextQty } : i
             ),
           });
         } else {
           set({
-            items: [...items, { productId: product.id, quantity: allowedQty, product }],
+            items: [...items, { productId: product.id, quantity: nextQty, product }],
           });
         }
+
+        void withSignedInUser(async (userId) => {
+          await cartService.setProductQuantity(userId, product.id, nextQty);
+        });
       },
 
-      removeItem: (productId) =>
-        set({ items: get().items.filter((i) => i.productId !== productId) }),
+      removeItem: (productId) => {
+        const nextItems = get().items.filter((i) => i.productId !== productId);
+        set({ items: nextItems });
+
+        if (nextItems.length === 0) {
+          persistEmptyCartToStorage();
+          markCartClearedAfterOrder();
+        }
+
+        void withSignedInUser(async (userId) => {
+          await cartService.removeByProduct(userId, productId);
+          if (nextItems.length === 0) {
+            await cartService.clearCart(userId);
+            clearCartClearedAfterOrderFlag();
+          }
+        });
+      },
 
       updateQuantity: (productId, quantity) => {
-        if (quantity <= 0) {
+        const cleanQty = roundLooseQty(quantity);
+        if (cleanQty <= 0) {
           get().removeItem(productId);
           return;
         }
+        clearCartClearedAfterOrderFlag();
         const existing = get().items.find((i) => i.productId === productId);
-        let finalQty = quantity;
+        let finalQty = cleanQty;
         if (
           existing?.product &&
           typeof existing.product.stock === "number" &&
           !isNaN(existing.product.stock)
         ) {
-          finalQty = Math.min(quantity, Math.max(0, existing.product.stock));
+          finalQty = roundLooseQty(
+            Math.min(cleanQty, Math.max(0, existing.product.stock))
+          );
           if (finalQty <= 0) {
             get().removeItem(productId);
             return;
@@ -131,9 +172,22 @@ export const useCartStore = create<CartState>()(
             i.productId === productId ? { ...i, quantity: finalQty } : i
           ),
         });
+
+        void withSignedInUser(async (userId) => {
+          await cartService.setProductQuantity(userId, productId, finalQty);
+        });
       },
 
-      clearCart: () => set({ items: [] }),
+      clearCart: () => {
+        set({ items: [] });
+        persistEmptyCartToStorage();
+        markCartClearedAfterOrder();
+
+        void withSignedInUser(async (userId) => {
+          await cartService.clearCart(userId);
+          clearCartClearedAfterOrderFlag();
+        });
+      },
 
       setItems: (items) => set({ items }),
 
@@ -144,7 +198,11 @@ export const useCartStore = create<CartState>()(
         ),
 
       getItemCount: () =>
-        get().items.reduce((sum, i) => sum + i.quantity, 0),
+        get().items.reduce(
+          (sum, i) =>
+            sum + (isLooseProduct(i.product) ? 1 : Math.max(1, Math.round(i.quantity))),
+          0
+        ),
     }),
     {
       name: CART_STORAGE_KEY,
