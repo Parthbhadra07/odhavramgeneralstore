@@ -27,8 +27,9 @@ export function Footer() {
 
   return (
     <footer
+      style={{ backgroundColor: "var(--site-footer-bg)" }}
       className={cn(
-        "mt-auto border-t border-green-100 bg-green-900 text-green-50 pb-20 md:pb-0",
+        "mt-auto border-t border-white/15 text-white/90 pb-20 md:pb-0 transition-colors",
         isProductsPage && "hidden md:block"
       )}
     >
@@ -61,20 +62,20 @@ export function Footer() {
               </div>
               <div>
                 <span className="text-lg font-bold leading-tight text-white">{APP_NAME}</span>
-                <p className="text-[11px] font-medium text-green-300">Est. 2022 · Fresh &amp; Daily</p>
+                <p className="text-[11px] font-medium text-white/75">Est. 2022 · Fresh &amp; Daily</p>
               </div>
             </div>
-            <p className="text-sm text-green-200">
+            <p className="text-sm text-white/80">
               Your trusted local grocery store. Daily essentials delivered with care.
             </p>
             <div className="mt-4">
-              <CallStoreButton variant="outline" className="border-green-400 text-green-50 hover:bg-green-800" />
+              <CallStoreButton variant="outline" className="border-white/40 text-white hover:bg-white/15" />
             </div>
           </div>
 
           <div>
-            <h3 className="mb-3 font-semibold">Quick Links</h3>
-            <ul className="space-y-2 text-sm text-green-200">
+            <h3 className="mb-3 font-semibold text-white">Quick Links</h3>
+            <ul className="space-y-2 text-sm text-white/80">
               <li><Link href="/products" className="hover:text-white">Shop All</Link></li>
               <li><Link href="/track-order" className="hover:text-white">Track Order</Link></li>
               <li><Link href="/dashboard/orders" className="hover:text-white">My Orders</Link></li>
@@ -83,8 +84,8 @@ export function Footer() {
           </div>
 
           <div>
-            <h3 className="mb-3 font-semibold">Customer</h3>
-            <ul className="space-y-2 text-sm text-green-200">
+            <h3 className="mb-3 font-semibold text-white">Customer</h3>
+            <ul className="space-y-2 text-sm text-white/80">
               <li><Link href="/cart" className="hover:text-white">Cart</Link></li>
               <li><Link href="/contact" className="hover:text-white">Contact Us</Link></li>
               <li><Link href="/auth/login" className="hover:text-white">Sign In</Link></li>
@@ -92,8 +93,8 @@ export function Footer() {
           </div>
 
           <div>
-            <h3 className="mb-3 font-semibold">Contact</h3>
-            <ul className="space-y-2 text-sm text-green-200">
+            <h3 className="mb-3 font-semibold text-white">Contact</h3>
+            <ul className="space-y-2 text-sm text-white/80">
               <li className="flex items-center gap-2">
                 <Phone className="h-4 w-4 shrink-0" />
                 <a href={STORE_PHONE_TEL} className="hover:text-white">

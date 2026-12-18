@@ -62,7 +62,7 @@ export function BottomNav() {
     e.preventDefault();
     if (isProducts && !isCategoriesView) {
       // Already on products, focus search input
-      const el = document.querySelector('input[type="text"]') as HTMLInputElement | null;
+      const el = document.querySelector('input[type="search"], input[type="text"]') as HTMLInputElement | null;
       if (el) {
         el.focus();
         el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -105,10 +105,11 @@ export function BottomNav() {
         {/* Home */}
         <Link
           href="/"
+          style={isHome ? { color: "var(--site-primary)" } : undefined}
           className={cn(
             "flex flex-1 flex-col items-center justify-center py-1 text-center transition-colors rounded-xl",
             isHome
-              ? "text-blue-700 font-bold"
+              ? "font-bold"
               : "text-gray-500 hover:text-gray-800"
           )}
         >
@@ -120,10 +121,11 @@ export function BottomNav() {
         <button
           type="button"
           onClick={handleSearchClick}
+          style={isSearchActive ? { color: "var(--site-primary)" } : undefined}
           className={cn(
             "flex flex-1 flex-col items-center justify-center py-1 text-center transition-colors rounded-xl",
             isSearchActive
-              ? "text-blue-700 font-bold"
+              ? "font-bold"
               : "text-gray-500 hover:text-gray-800"
           )}
         >
@@ -135,10 +137,11 @@ export function BottomNav() {
         <button
           type="button"
           onClick={handleCategoriesClick}
+          style={isCategoriesView ? { color: "var(--site-primary)" } : undefined}
           className={cn(
             "flex flex-1 flex-col items-center justify-center py-1 text-center transition-colors rounded-xl",
             isCategoriesView
-              ? "text-blue-700 font-bold"
+              ? "font-bold"
               : "text-gray-500 hover:text-gray-800"
           )}
         >
@@ -150,10 +153,11 @@ export function BottomNav() {
         <button
           type="button"
           onClick={handleOffersClick}
+          style={isDealsView ? { color: "var(--site-primary)" } : undefined}
           className={cn(
             "relative flex flex-1 flex-col items-center justify-center py-1 text-center transition-colors rounded-xl",
             isDealsView
-              ? "text-blue-700 font-bold"
+              ? "font-bold"
               : "text-gray-500 hover:text-gray-800"
           )}
           aria-label="Deals & Offers"
@@ -173,7 +177,8 @@ export function BottomNav() {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="relative ml-1 flex items-center gap-1.5 rounded-full bg-blue-700 hover:bg-blue-800 px-3.5 py-2 text-white shadow-lg active:scale-95 transition-transform"
+          style={{ backgroundColor: "var(--site-primary)" }}
+          className="relative ml-1 flex items-center gap-1.5 rounded-full px-3.5 py-2 text-white shadow-lg hover:opacity-90 active:scale-95 transition"
           aria-label="View Cart"
         >
           <div className="relative">

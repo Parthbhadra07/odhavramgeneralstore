@@ -31,8 +31,16 @@ import { useCartStore } from "@/store/cart-store";
 import { toast } from "sonner";
 import { cn } from "@/utils/cn";
 import type { Product } from "@/types/database";
+import type { HomeSeasonalMotif } from "@/utils/home-theme-prefs";
+import { FestivalCardCorner } from "@/components/home/festival-effects";
 
-export function DealsAdvertisementBanner() {
+export function DealsAdvertisementBanner({
+  mandatory = true,
+  festivalMotif = "clean",
+}: {
+  mandatory?: boolean;
+  festivalMotif?: HomeSeasonalMotif;
+} = {}) {
   const [mounted, setMounted] = useState(false);
   const [config, setConfig] = useState<DealBannerConfig>(dealBannerService.getDefaults());
   const [dealProducts, setDealProducts] = useState<Product[]>([]);
@@ -69,8 +77,8 @@ export function DealsAdvertisementBanner() {
     };
   }, []);
 
-  // Filter banners that are enabled and not expired
-  const activeBanners = (config.banners || []).filter((banner) => {
+  // Filter admin-configured banners that are enabled and not expired
+  const configuredBanners = (config.banners || []).filter((banner) => {
     if (!banner.enabled) return false;
     if (banner.endDate) {
       const remaining = getOfferTimeRemaining(banner.endDate);
@@ -79,14 +87,22 @@ export function DealsAdvertisementBanner() {
     return true;
   });
 
+  // If mandatory on homepage, combine/fall back to attractive store defaults whenever admin banners are off/empty
+  const activeBanners =
+    config.enabled && configuredBanners.length > 0
+      ? configuredBanners
+      : mandatory
+        ? dealBannerService.getDefaults().banners.filter((b) => b.enabled)
+        : [];
+
   // Only tick countdown timer when at least one banner is visible
   useEffect(() => {
-    if (!config.enabled || activeBanners.length === 0) return;
+    if (activeBanners.length === 0) return;
     const interval = setInterval(() => {
       setNowTimestamp(Date.now());
     }, 1000);
     return () => clearInterval(interval);
-  }, [config.enabled, activeBanners.length]);
+  }, [activeBanners.length]);
 
   // Autoplay rotation every 6 seconds if multiple banners exist
   useEffect(() => {
@@ -106,7 +122,7 @@ export function DealsAdvertisementBanner() {
     }
   }, [activeBanners.length, currentIndex]);
 
-  if (!config.enabled || activeBanners.length === 0) {
+  if (activeBanners.length === 0) {
     return null;
   }
 
@@ -169,6 +185,8 @@ export function DealsAdvertisementBanner() {
           {/* PHOTO ADVERTISING BANNER */}
           {currentBanner.type === "photo" ? (
             <div className="relative overflow-hidden rounded-3xl border border-gray-200/80 bg-gray-950 shadow-2xl transition-all">
+              <FestivalCardCorner motif={festivalMotif} position="top-left" />
+              <FestivalCardCorner motif={festivalMotif} position="bottom-right" />
               <Link
                 href={currentBanner.targetUrl || currentBanner.buttonLink || "/products"}
                 className="block relative aspect-[21/9] sm:aspect-[24/9] md:aspect-[3/1] min-h-[220px] sm:min-h-[280px] w-full overflow-hidden group"

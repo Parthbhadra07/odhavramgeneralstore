@@ -447,6 +447,7 @@ export interface PosCartLine {
 }
 
 import type { ShopStampPrefs } from "@/utils/stamp-prefs";
+import type { HomeThemePrefs } from "@/utils/home-theme-prefs";
 
 export interface StoreSettings {
   id: string;
@@ -476,6 +477,7 @@ export interface StoreSettings {
   bank_branch?: string | null;
   invoice_terms?: string | null;
   stamp_prefs?: ShopStampPrefs | null;
+  home_theme?: HomeThemePrefs | null;
   created_at: string;
   updated_at: string;
 }

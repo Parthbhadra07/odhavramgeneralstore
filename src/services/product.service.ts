@@ -5,6 +5,7 @@ import {
   removeProductFromCatalog,
 } from "@/lib/offline/product-cache";
 import { getProductOfferDates, embedOfferDatesIntoDescription } from "@/utils/offer-helper";
+import { smartSearchProducts } from "@/utils/smart-search";
 import type { Product, ProductFilters } from "@/types/database";
 
 function isOfflineError(err: unknown): boolean {
@@ -658,14 +659,9 @@ function applyProductFilters(
     }
   }
   if (filters.search && filters.search.trim()) {
-    const q = filters.search.toLowerCase().trim();
-    list = list.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.brand?.toLowerCase().includes(q) ||
-        p.barcode?.toLowerCase().includes(q) ||
-        p.categories?.name?.toLowerCase().includes(q)
-    );
+    list = smartSearchProducts(list, filters.search, {
+      includeRelated: !filters.category,
+    });
   }
   if (filters.minPrice !== undefined) {
     list = list.filter((p) => p.price >= filters.minPrice!);

@@ -11,11 +11,12 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variants = {
-  primary: "bg-green-600 text-white hover:bg-green-700 focus:ring-green-500",
-  secondary: "bg-emerald-100 text-green-800 hover:bg-emerald-200",
+  primary:
+    "bg-[var(--site-primary)] text-white hover:opacity-90 focus:ring-[var(--site-primary)]",
+  secondary: "bg-gray-100 text-gray-800 hover:bg-gray-200",
   outline:
-    "border-2 border-green-600 text-green-700 hover:bg-green-50 bg-transparent",
-  ghost: "text-green-700 hover:bg-green-50 bg-transparent",
+    "border-2 border-[var(--site-primary)] text-[var(--site-primary)] hover:bg-gray-50 bg-transparent",
+  ghost: "text-[var(--site-primary)] hover:bg-gray-50 bg-transparent",
   danger: "bg-red-600 text-white hover:bg-red-700",
 };
 

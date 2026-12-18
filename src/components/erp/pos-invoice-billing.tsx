@@ -96,7 +96,7 @@ function lineAmount(row: InvoiceRow) {
 }
 
 function cellClass(extra = "") {
-  return `h-8 w-full border-0 bg-transparent px-1.5 text-sm outline-none focus:bg-amber-100 ${extra}`;
+  return `h-7 w-full border-0 bg-transparent px-1.5 text-sm outline-none focus:bg-amber-100 ${extra}`;
 }
 
 function focusCell(id: string) {
@@ -166,6 +166,14 @@ export function PosInvoiceBilling() {
   const itemInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const scanInputRef = useRef<HTMLInputElement | null>(null);
   const savePrintTimerRef = useRef<number | null>(null);
+  const [lastScannedRowId, setLastScannedRowId] = useState<string | null>(null);
+  const lastScannedRowIdRef = useRef<string | null>(null);
+  const qtyReturnToScanRef = useRef(false);
+
+  const markLastScannedRow = useCallback((rowId: string | null) => {
+    lastScannedRowIdRef.current = rowId;
+    setLastScannedRowId(rowId);
+  }, []);
 
   const filledLines = rows.filter((r) => r.productId);
   const grossSubtotal = filledLines.reduce((s, r) => s + r.rate * r.quantity, 0);
@@ -254,8 +262,23 @@ export function PosInvoiceBilling() {
 
       if (e.key === "F2") {
         e.preventDefault();
+        qtyReturnToScanRef.current = false;
         scanInputRef.current?.focus();
         scanInputRef.current?.select();
+      }
+      if (e.key === "F5") {
+        e.preventDefault();
+        const target =
+          rows.find((r) => r.id === (lastScannedRowIdRef.current || lastScannedRowId) && r.productId) ||
+          filledLines[filledLines.length - 1];
+        if (!target) {
+          toast.info("Scan or add a product first");
+          return;
+        }
+        setActiveRowId(target.id);
+        qtyReturnToScanRef.current = true;
+        requestAnimationFrame(() => focusCell(`qty-${target.id}`));
+        return;
       }
       if (e.key === "F3") {
         e.preventDefault();
@@ -318,7 +341,7 @@ export function PosInvoiceBilling() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [filledLines.length, checkoutStep, showCustomerPromptModal, activeRowId, rows]);
+  }, [filledLines, checkoutStep, showCustomerPromptModal, activeRowId, rows, lastScannedRowId]);
 
   const resetInvoice = () => {
     const fresh = newRow();
@@ -332,6 +355,8 @@ export function PosInvoiceBilling() {
     setCustomerName("");
     setPaymentMethod("cash");
     setActiveRowId(fresh.id);
+    markLastScannedRow(null);
+    qtyReturnToScanRef.current = false;
     setShowSuggest(false);
     setCheckoutStep("idle");
     setSaveBillHighlight(false);
@@ -522,6 +547,7 @@ export function PosInvoiceBilling() {
       if (next.every((r) => r.productId)) next.push(newRow());
       return next;
     });
+    markLastScannedRow(rowId);
     setShowSuggest(false);
     setSuggestions([]);
   };
@@ -626,12 +652,15 @@ export function PosInvoiceBilling() {
 
         const lotId = lot?.id ?? null;
         const barcode = lot?.barcode ?? product.barcode;
+        const fallbackNewRow = newRow();
+        let affectedRowId: string | null = null;
 
         setRows((prev) => {
           const existing = prev.find(
             (r) => r.productId === product.id && (r.lotId ?? null) === lotId && r.unit === unit
           );
           if (existing) {
+            affectedRowId = existing.id;
             const totalExistingPieces = existing.quantity * (existing.packMultiplier || 1);
             const newTotalPieces = totalExistingPieces + (multiplier * packMultiplier);
             if (newTotalPieces > stock) {
@@ -720,12 +749,18 @@ export function PosInvoiceBilling() {
               ? options.clearRowId
               : prev.find((r) => !r.productId)?.id;
 
+          affectedRowId = targetId ?? fallbackNewRow.id;
+
           let next = targetId
             ? prev.map((r) => (r.id === targetId ? { ...r, ...filled } : r))
-            : [...prev, { ...newRow(), ...filled }];
+            : [...prev, { ...fallbackNewRow, ...filled }];
 
           if (next.every((r) => r.productId)) next = [...next, newRow()];
           return next;
+        });
+
+        queueMicrotask(() => {
+          if (affectedRowId) markLastScannedRow(affectedRowId);
         });
 
         const unitSuffix = unit === "pcs" ? "" : ` [${unit.toUpperCase()}]`;
@@ -742,7 +777,7 @@ export function PosInvoiceBilling() {
         return false;
       }
     },
-    []
+    [markLastScannedRow]
   );
 
   const searchItems = async (rowId: string, query: string) => {
@@ -1130,6 +1165,12 @@ export function PosInvoiceBilling() {
     }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (qtyReturnToScanRef.current) {
+        qtyReturnToScanRef.current = false;
+        scanInputRef.current?.focus();
+        scanInputRef.current?.select();
+        return;
+      }
       focusCell(`rate-${row.id}`);
     }
   };
@@ -1181,14 +1222,19 @@ export function PosInvoiceBilling() {
     }
   };
 
+  const lastScannedRow =
+    rows.find((r) => r.id === (lastScannedRowId || lastScannedRowIdRef.current) && r.productId) ||
+    filledLines[filledLines.length - 1] ||
+    null;
+
   return (
-    <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-sm lg:min-h-[calc(100vh-8rem)]">
-      <header className="flex flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-2.5 text-white">
+    <div className="flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-sm">
+      <header className="flex flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-2 text-white">
         <div className="flex items-center gap-3">
           <div>
-            <h1 className="text-lg font-semibold tracking-wide">Sales Invoice</h1>
+            <h1 className="text-base sm:text-lg font-semibold tracking-wide">Sales Invoice</h1>
             <p className="hidden sm:block text-[11px] text-slate-300">
-              F2 Scan · F3 Details · F4 New · Alt+P/K/B Unit · +/- Qty · F6 Hold · F8 Pay · F9 Pay &amp; Print
+              F2 Scan · F5 Last Qty · +/- in Scan · F3 Details · F4 New · Alt+P/K/B Unit · F6 Hold · F8/F9 Pay
             </p>
           </div>
           <OfflineStatusBanner compact />
@@ -1258,7 +1304,7 @@ export function PosInvoiceBilling() {
         </div>
       </header>
 
-      <div className="grid gap-3 border-b bg-slate-50 px-3 sm:px-4 py-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-2.5 border-b bg-slate-50 px-3 sm:px-4 py-2 sm:grid-cols-2 lg:grid-cols-4">
         <label className="text-xs font-medium text-slate-600 sm:col-span-2">
           Barcode / scanner gun
           <div className="mt-1 flex flex-col sm:flex-row gap-2">
@@ -1267,18 +1313,51 @@ export function PosInvoiceBilling() {
               value={scanCode}
               onChange={(e) => setScanCode(e.target.value)}
               onKeyDown={(e) => {
+                const rawVal = scanCode.trim() || e.currentTarget.value.trim();
+                if (!rawVal && lastScannedRow) {
+                  if (e.key === "+" || e.key === "=") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const step = lastScannedRow.isLoose ? 0.25 : 1;
+                    const nextQty = lastScannedRow.isLoose
+                      ? Math.round(((lastScannedRow.quantity || 0) + step) * 1000) / 1000
+                      : (lastScannedRow.quantity || 0) + step;
+                    updateRow(lastScannedRow.id, { quantity: nextQty });
+                    toast.success(`${lastScannedRow.name} Qty: ${nextQty}`, { id: "pos-quick-qty" });
+                    return;
+                  }
+                  if (e.key === "-") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const minQty = lastScannedRow.isLoose ? 0.25 : 1;
+                    const step = lastScannedRow.isLoose ? 0.25 : 1;
+                    const nextQty = lastScannedRow.isLoose
+                      ? Math.max(minQty, Math.round(((lastScannedRow.quantity || 1) - step) * 1000) / 1000)
+                      : Math.max(minQty, (lastScannedRow.quantity || 1) - step);
+                    updateRow(lastScannedRow.id, { quantity: nextQty });
+                    toast.success(`${lastScannedRow.name} Qty: ${nextQty}`, { id: "pos-quick-qty" });
+                    return;
+                  }
+                  if (e.key === "*") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setActiveRowId(lastScannedRow.id);
+                    qtyReturnToScanRef.current = true;
+                    requestAnimationFrame(() => focusCell(`qty-${lastScannedRow.id}`));
+                    return;
+                  }
+                }
                 if (e.key !== "Enter") return;
                 e.preventDefault();
                 e.stopPropagation();
-                const code = scanCode.trim() || e.currentTarget.value.trim();
-                if (code) {
+                if (rawVal) {
                   setScanCode("");
-                  void addProductFromScan(code, { keepScanFocus: true });
+                  void addProductFromScan(rawVal, { keepScanFocus: true });
                   return;
                 }
                 if (filledLines.length) promptCheckoutRef.current();
               }}
-              placeholder="Scan barcode or type & Enter..."
+              placeholder="Scan barcode, or press +/-/* for last item qty..."
               className="h-9 w-full sm:flex-1 rounded border border-slate-300 bg-white px-2 font-mono text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
             />
             <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none whitespace-nowrap">
@@ -1428,19 +1507,75 @@ export function PosInvoiceBilling() {
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      {lastScannedRow && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/70 px-3 sm:px-4 py-1.5 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="rounded bg-amber-200/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-950 shrink-0">
+              LAST ITEM
+            </span>
+            <span className="truncate font-semibold text-slate-900">
+              {lastScannedRow.name}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const step = lastScannedRow.isLoose ? 0.25 : 1;
+                const minQty = lastScannedRow.isLoose ? 0.25 : 1;
+                const nextQty = lastScannedRow.isLoose
+                  ? Math.max(minQty, Math.round(((lastScannedRow.quantity || 1) - step) * 1000) / 1000)
+                  : Math.max(minQty, (lastScannedRow.quantity || 1) - step);
+                updateRow(lastScannedRow.id, { quantity: nextQty });
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded border border-slate-300 bg-white font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+              title="Decrease quantity (-)"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveRowId(lastScannedRow.id);
+                qtyReturnToScanRef.current = true;
+                requestAnimationFrame(() => focusCell(`qty-${lastScannedRow.id}`));
+              }}
+              className="rounded border border-amber-300 bg-white px-2 py-0.5 font-mono font-bold text-slate-900 hover:bg-amber-100 cursor-pointer"
+              title="Press F5 or * to edit quantity directly"
+            >
+              {lastScannedRow.quantity} {lastScannedRow.unit} (F5)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const step = lastScannedRow.isLoose ? 0.25 : 1;
+                const nextQty = lastScannedRow.isLoose
+                  ? Math.round(((lastScannedRow.quantity || 0) + step) * 1000) / 1000
+                  : (lastScannedRow.quantity || 0) + step;
+                updateRow(lastScannedRow.id, { quantity: nextQty });
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded border border-slate-300 bg-white font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+              title="Increase quantity (+)"
+            >
+              +
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="min-h-[300px] sm:min-h-[360px] lg:min-h-[400px] max-h-[58vh] flex-1 overflow-auto">
         <table className="w-full min-w-[720px] border-collapse text-sm">
           <thead className="sticky top-0 z-10 bg-[#2c5282] text-white">
             <tr className="text-left text-[11px] uppercase tracking-wide">
-              <th className="w-10 border-r border-slate-500 px-2 py-2">#</th>
-              <th className="min-w-[220px] border-r border-slate-500 px-2 py-2">Name of Item</th>
-              <th className="w-24 border-r border-slate-500 px-2 py-2">HSN</th>
-              <th className="w-20 border-r border-slate-500 px-2 py-2 text-right">Qty</th>
-              <th className="w-16 border-r border-slate-500 px-2 py-2">Unit</th>
-              <th className="w-24 border-r border-slate-500 px-2 py-2 text-right">Rate</th>
-              <th className="w-16 border-r border-slate-500 px-2 py-2 text-right">Disc %</th>
-              <th className="w-28 border-r border-slate-500 px-2 py-2 text-right">Amount</th>
-              <th className="w-10 px-1 py-2" />
+              <th className="w-10 border-r border-slate-500 px-2 py-1.5">#</th>
+              <th className="min-w-[220px] border-r border-slate-500 px-2 py-1.5">Name of Item</th>
+              <th className="w-24 border-r border-slate-500 px-2 py-1.5">HSN</th>
+              <th className="w-20 border-r border-slate-500 px-2 py-1.5 text-right">Qty</th>
+              <th className="w-16 border-r border-slate-500 px-2 py-1.5">Unit</th>
+              <th className="w-24 border-r border-slate-500 px-2 py-1.5 text-right">Rate</th>
+              <th className="w-16 border-r border-slate-500 px-2 py-1.5 text-right">Disc %</th>
+              <th className="w-28 border-r border-slate-500 px-2 py-1.5 text-right">Amount</th>
+              <th className="w-10 px-1 py-1.5" />
             </tr>
           </thead>
           <tbody>
@@ -2160,11 +2295,14 @@ export function PosInvoiceBilling() {
           if (!looseModalItem) return;
           const { product, lot, rowId } = looseModalItem;
 
+          const fallbackLoose = newRow();
+          let affectedLooseId: string | null = null;
           setRows((prev) => {
             const targetId =
               rowId && prev.some((r) => r.id === rowId)
                 ? rowId
                 : prev.find((r) => !r.productId)?.id;
+            affectedLooseId = targetId ?? fallbackLoose.id;
 
             const filled: Omit<InvoiceRow, "id"> = {
               productId: product.id ?? null,
@@ -2188,10 +2326,13 @@ export function PosInvoiceBilling() {
 
             let next = targetId
               ? prev.map((r) => (r.id === targetId ? { ...r, ...filled } : r))
-              : [...prev, { ...newRow(), ...filled }];
+              : [...prev, { ...fallbackLoose, ...filled }];
 
             if (next.every((r) => r.productId)) next = [...next, newRow()];
             return next;
+          });
+          queueMicrotask(() => {
+            if (affectedLooseId) markLastScannedRow(affectedLooseId);
           });
 
           toast.success(`Added: ${product.name} (${res.weightInKg} kg)`);

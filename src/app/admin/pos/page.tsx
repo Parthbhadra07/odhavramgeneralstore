@@ -29,9 +29,9 @@ export default function PosPage() {
   }, []);
 
   return (
-    <div className="flex min-h-0 flex-col gap-3">
+    <div className="flex min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-[#1a365d] px-3.5 py-2 text-sm font-semibold text-white shadow-sm">
+        <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-[#1a365d] px-3 py-1.5 text-xs sm:text-sm font-semibold text-white shadow-sm">
           <FileSpreadsheet className="h-4 w-4" />
           <span>Invoice POS Billing</span>
         </div>

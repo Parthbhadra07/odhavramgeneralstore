@@ -9,6 +9,15 @@
   --primary: #16a34a;
   --primary-dark: #15803d;
   --admin-sidebar-width: 16rem;
+  --site-primary: #1d4ed8;
+  --site-header-start: #7f1d1d;
+  --site-header-end: #b91c1c;
+  --site-accent: #b4864b;
+  --site-bestseller-start: #dc2626;
+  --site-bestseller-end: #b91c1c;
+  --site-page-bg: #f8fafc;
+  --site-navbar-bg: #ffffff;
+  --site-footer-bg: #7f1d1d;
   color-scheme: light;
 }
 
@@ -180,4 +189,234 @@ body {
     height: 100dvh !important;
     overscroll-behavior: none !important;
   }
+}
+
+/* Storefront Festival Animations */
+@keyframes ogs-snowfall {
+  0% {
+    transform: translate3d(0, -12%, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  50% {
+    transform: translate3d(14px, 50%, 0) rotate(180deg);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(-10px, 115%, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes ogs-float-up {
+  0% {
+    transform: translate3d(0, 110%, 0) scale(0.92);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(12px, -25%, 0) scale(1.04);
+    opacity: 0;
+  }
+}
+
+@keyframes ogs-balloon-pop {
+  0% {
+    transform: translate3d(0, 65%, 0) scale(0.8);
+    opacity: 0;
+  }
+  20% {
+    transform: translate3d(-4px, 20%, 0) scale(1);
+    opacity: 1;
+  }
+  68% {
+    transform: translate3d(6px, -22%, 0) scale(1.08);
+    opacity: 1;
+  }
+  76% {
+    transform: translate3d(6px, -24%, 0) scale(1.38);
+    opacity: 0.85;
+  }
+  84%,
+  100% {
+    transform: translate3d(6px, -26%, 0) scale(1.7);
+    opacity: 0;
+  }
+}
+
+@keyframes ogs-pop-burst {
+  0%,
+  66% {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+  76% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+  92%,
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes ogs-pichkari-spray {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.4);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(64px, -24px, 0) scale(1.25);
+    opacity: 0;
+  }
+}
+
+@keyframes ogs-pichkari-spray-left {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.4);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(-64px, -24px, 0) scale(1.25);
+    opacity: 0;
+  }
+}
+
+@keyframes ogs-kite-glide {
+  0% {
+    transform: translate3d(-12%, 22px, 0) rotate(-10deg);
+    opacity: 0.95;
+  }
+  50% {
+    transform: translate3d(52%, -14px, 0) rotate(8deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(114%, 14px, 0) rotate(-6deg);
+    opacity: 0.95;
+  }
+}
+
+@keyframes ogs-kite-bob {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-6deg);
+  }
+  50% {
+    transform: translateY(-10px) rotate(6deg);
+  }
+}
+
+@keyframes ogs-sway {
+  0%,
+  100% {
+    transform: rotate(-5deg);
+  }
+  50% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes ogs-santa-wave {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(3deg);
+  }
+}
+
+@keyframes ogs-flicker {
+  0%,
+  100% {
+    transform: scale(0.95, 1) skewX(-2deg);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.08, 1.16) skewX(2deg);
+    opacity: 1;
+  }
+}
+
+@keyframes ogs-twinkle {
+  0%,
+  100% {
+    transform: scale(0.75);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+}
+
+@keyframes ogs-firework {
+  0% {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+.ogs-anim-snow {
+  animation: ogs-snowfall linear infinite;
+}
+.ogs-anim-float-up {
+  animation: ogs-float-up ease-in-out infinite;
+}
+.ogs-anim-balloon-pop {
+  animation: ogs-balloon-pop ease-out infinite;
+}
+.ogs-anim-pop-burst {
+  animation: ogs-pop-burst ease-out infinite;
+}
+.ogs-anim-spray-right {
+  animation: ogs-pichkari-spray ease-out infinite;
+}
+.ogs-anim-spray-left {
+  animation: ogs-pichkari-spray-left ease-out infinite;
+}
+.ogs-anim-kite-glide {
+  animation: ogs-kite-glide ease-in-out infinite;
+}
+.ogs-anim-kite-bob {
+  animation: ogs-kite-bob ease-in-out infinite;
+}
+.ogs-anim-sway {
+  transform-origin: top center;
+  animation: ogs-sway 3.2s ease-in-out infinite;
+}
+.ogs-anim-santa {
+  animation: ogs-santa-wave 3.4s ease-in-out infinite;
+}
+.ogs-anim-flicker {
+  transform-origin: bottom center;
+  animation: ogs-flicker 0.9s ease-in-out infinite;
+}
+.ogs-anim-twinkle {
+  animation: ogs-twinkle 2.2s ease-in-out infinite;
+}
+.ogs-anim-firework {
+  animation: ogs-firework 2.8s ease-out infinite;
 }

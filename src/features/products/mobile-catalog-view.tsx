@@ -46,6 +46,11 @@ import {
   stepLooseQty,
 } from "@/utils/loose-qty";
 import { APP_NAME, APP_SHORT_NAME } from "@/lib/constants";
+import {
+  getSmartSearchSuggestions,
+  smartSearchProducts,
+  splitSuggestionHighlight,
+} from "@/utils/smart-search";
 import type { Product, Category, ProductSort, Address } from "@/types/database";
 import { cn } from "@/utils/cn";
 
@@ -201,7 +206,10 @@ const MobileProductCard = memo(function MobileProductCard({
 
         <div className="relative aspect-square w-full max-h-36 sm:max-h-40 overflow-hidden rounded-xl bg-white border border-gray-100 flex items-center justify-center p-1.5">
           {inCartQty > 0 && (
-            <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 rounded-full bg-blue-700 px-2 py-0.5 text-[10px] font-black text-white shadow-sm ring-1.5 ring-white">
+            <div
+              style={{ backgroundColor: "var(--site-primary)" }}
+              className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black text-white shadow-sm ring-1.5 ring-white"
+            >
               <Check className="h-2.5 w-2.5 stroke-[3]" />
               <span>{formatQuantityLabel(inCartQty, product)} in cart</span>
             </div>
@@ -310,13 +318,16 @@ const MobileProductCard = memo(function MobileProductCard({
                 `Added ${isLoose ? formatQuantityLabel(qtyToAdd, product) + " of " : ""}${product.name} to cart`
               );
             }}
-            className="rounded-lg border-2 border-blue-600 bg-blue-50/70 px-2.5 py-1 text-xs font-black text-blue-900 shadow-2xs hover:bg-blue-600 hover:text-white transition-all active:scale-95 flex items-center gap-0.5"
+            className="rounded-lg border-2 border-[var(--site-primary)] bg-white px-2.5 py-1 text-xs font-black text-[var(--site-primary)] shadow-2xs hover:bg-[var(--site-primary)] hover:text-white transition-all active:scale-95 flex items-center gap-0.5"
           >
             <span>ADD</span>
             <Plus className="h-3 w-3 stroke-[3]" />
           </button>
         ) : (
-          <div className="flex items-center rounded-lg bg-blue-700 px-1 py-0.5 text-white shadow-xs gap-1">
+          <div
+            style={{ backgroundColor: "var(--site-primary)" }}
+            className="flex items-center rounded-lg px-1 py-0.5 text-white shadow-xs gap-1"
+          >
             <button
               type="button"
               onClick={() => {
@@ -618,8 +629,9 @@ export function MobileCatalogView({
     toast.success(`Delivery address set to ${newAddrLabel}!`);
   };
 
-  // 2. INSTANT SEARCH STATE (Zero latency, debounced URL sync)
+  // 2. INSTANT SEARCH STATE (Zero latency, smart suggestions + debounced URL sync)
   const [localSearch, setLocalSearch] = useState(searchQuery || "");
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
@@ -628,6 +640,10 @@ export function MobileCatalogView({
 
   const handleSearchInput = (val: string) => {
     setLocalSearch(val);
+    setShowSuggestions(val.trim().length > 0);
+    if (val.trim().length > 0 && activeView === "categories") {
+      switchViewTab("catalog");
+    }
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     searchDebounceRef.current = setTimeout(() => {
       onSearchChange(val);
@@ -636,6 +652,7 @@ export function MobileCatalogView({
 
   const handleClearSearch = () => {
     setLocalSearch("");
+    setShowSuggestions(false);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     onSearchChange("");
   };
@@ -753,17 +770,11 @@ export function MobileCatalogView({
       list = list.filter((p) => p.featured || (p.mrp && p.mrp > p.price));
     }
 
-    // Real-time local search query
+    // Real-time smart fuzzy, synonym & related search
     if (localSearch.trim()) {
-      const q = localSearch.toLowerCase().trim();
-      list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.brand?.toLowerCase().includes(q) ||
-          p.barcode?.includes(q) ||
-          p.description?.toLowerCase().includes(q) ||
-          p.categories?.name?.toLowerCase().includes(q)
-      );
+      list = smartSearchProducts(list, localSearch, {
+        includeRelated: !activeCat,
+      });
     }
 
     // Brand filter
@@ -807,6 +818,11 @@ export function MobileCatalogView({
     priceRange,
     selectedSort,
   ]);
+
+  const searchSuggestions = useMemo(() => {
+    if (!localSearch.trim()) return [];
+    return getSmartSearchSuggestions(products, localSearch, 5);
+  }, [products, localSearch]);
 
   // Reset scroll position and visible batch when category, tab, or filter changes
   useEffect(() => {
@@ -922,7 +938,13 @@ export function MobileCatalogView({
       className="fixed inset-0 z-20 flex flex-col h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-slate-50 text-gray-800 select-none"
     >
       {/* 1. TOP HEADER: FIXED AT TOP */}
-      <header className="shrink-0 z-30 bg-gradient-to-r from-blue-900 via-blue-800 to-blue-700 text-white px-3.5 pt-2.5 pb-2.5 shadow-md">
+      <header
+        style={{
+          background:
+            "linear-gradient(135deg, var(--site-header-start) 0%, var(--site-header-end) 100%)",
+        }}
+        className="shrink-0 z-30 text-white px-3.5 pt-2.5 pb-2.5 shadow-md"
+      >
         {/* Top row: Store Logo + User Delivery Address + Account Avatar */}
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -988,12 +1010,23 @@ export function MobileCatalogView({
         </div>
 
         {/* Search Bar Pill with Blue Accent */}
-        <div className="mt-2.5 relative flex items-center rounded-full bg-white px-3.5 py-1.5 shadow-xs border border-blue-200/60 focus-within:ring-2 focus-within:ring-blue-400 transition-all">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setShowSuggestions(false);
+            searchInputRef.current?.blur();
+            onSearchChange(localSearch);
+          }}
+          className="mt-2.5 relative flex items-center rounded-full bg-white px-3.5 py-1.5 shadow-xs border border-blue-200/60 focus-within:ring-2 focus-within:ring-blue-400 transition-all"
+        >
           <Search className="h-4 w-4 text-blue-700 shrink-0 mr-2" />
           <input
             ref={searchInputRef}
-            type="text"
+            type="search"
             value={localSearch}
+            onFocus={() => {
+              if (localSearch.trim()) setShowSuggestions(true);
+            }}
             onChange={(e) => handleSearchInput(e.target.value)}
             placeholder={SEARCH_PLACEHOLDERS[placeholderIndex]}
             className="w-full bg-transparent text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none font-medium"
@@ -1017,7 +1050,7 @@ export function MobileCatalogView({
               <Mic className="h-4 w-4" />
             </button>
           )}
-        </div>
+        </form>
       </header>
 
       {/* 2. CATEGORY SWITCHER TABS (Clean blue & gray tokens) */}
@@ -1029,7 +1062,7 @@ export function MobileCatalogView({
             className={cn(
               "flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all",
               activeView === "catalog"
-                ? "bg-blue-700 text-white shadow-xs"
+                ? "bg-[var(--site-primary)] text-white shadow-xs"
                 : "text-gray-600 hover:text-gray-900"
             )}
           >
@@ -1042,7 +1075,7 @@ export function MobileCatalogView({
             className={cn(
               "flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all",
               activeView === "categories"
-                ? "bg-blue-700 text-white shadow-xs"
+                ? "bg-[var(--site-primary)] text-white shadow-xs"
                 : "text-gray-600 hover:text-gray-900"
             )}
           >
@@ -1082,7 +1115,7 @@ export function MobileCatalogView({
               className={cn(
                 "group relative flex flex-col items-center justify-center py-2 px-1 text-center transition-colors border-l-4",
                 isFeatured && !localCategory
-                  ? "border-blue-600 bg-white font-bold text-blue-950 shadow-2xs"
+                  ? "border-[var(--site-primary)] bg-white font-bold text-gray-950 shadow-2xs"
                   : "border-transparent text-gray-600 hover:bg-gray-100"
               )}
             >
@@ -1104,7 +1137,7 @@ export function MobileCatalogView({
               className={cn(
                 "group relative flex flex-col items-center justify-center py-2 px-1 text-center transition-colors border-l-4",
                 !localCategory && !isFeatured
-                  ? "border-blue-600 bg-white font-bold text-blue-950 shadow-2xs"
+                  ? "border-[var(--site-primary)] bg-white font-bold text-gray-950 shadow-2xs"
                   : "border-transparent text-gray-600 hover:bg-gray-100"
               )}
             >
@@ -1135,7 +1168,7 @@ export function MobileCatalogView({
                   className={cn(
                     "group relative flex flex-col items-center justify-center py-2 px-1 text-center transition-all border-l-4",
                     isActive
-                      ? "border-blue-600 bg-white font-bold text-blue-950 shadow-2xs"
+                      ? "border-[var(--site-primary)] bg-white font-bold text-gray-950 shadow-2xs"
                       : "border-transparent text-gray-600 hover:bg-gray-100"
                   )}
                 >
@@ -1250,10 +1283,85 @@ export function MobileCatalogView({
               </div>
             )}
 
+            {/* Smart Autocomplete Suggestions List (Blinkit-style while typing) */}
+            {showSuggestions && localSearch.trim().length > 0 && searchSuggestions.length > 0 && (
+              <div className="mb-2.5 rounded-2xl border border-blue-100 bg-white shadow-sm overflow-hidden">
+                <ul className="divide-y divide-gray-100">
+                  {searchSuggestions.map((s) => {
+                    const { before, matched, after } = splitSuggestionHighlight(
+                      s.label,
+                      localSearch.trim()
+                    );
+                    return (
+                      <li key={s.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSuggestions(false);
+                            setLocalSearch(s.label);
+                            onSearchChange(s.label);
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-blue-50/60 transition"
+                        >
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-gray-100 bg-white p-0.5">
+                            {s.imageUrl ? (
+                              <img
+                                src={s.imageUrl}
+                                alt={s.label}
+                                className="h-full w-full object-contain"
+                              />
+                            ) : (
+                              <ShoppingBag className="h-3.5 w-3.5 text-gray-300" />
+                            )}
+                          </div>
+                          <span className="flex-1 truncate text-xs text-gray-800">
+                            {matched ? (
+                              <>
+                                <span className="font-bold">{before}</span>
+                                <span className="font-normal text-gray-500">{matched}</span>
+                                <span className="font-bold">{after}</span>
+                              </>
+                            ) : (
+                              <span className="font-semibold">{s.label}</span>
+                            )}
+                          </span>
+                          <span className="text-[11px] font-bold text-blue-800 shrink-0">
+                            {formatPrice(s.product.price)}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSuggestions(false);
+                    searchInputRef.current?.blur();
+                    onSearchChange(localSearch);
+                  }}
+                  className="flex w-full items-center gap-2 border-t border-gray-100 bg-blue-50/50 px-3 py-2 text-left text-[11.5px] font-bold text-blue-800 hover:bg-blue-50"
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    Show all results for &apos;{localSearch.trim()}&apos;
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Product Count & Active Category Badge */}
             <div className="flex items-center justify-between px-1 py-1 text-[11px] text-gray-500">
               <span>
-                <b>{filteredProducts.length}</b> products available
+                {localSearch.trim() ? (
+                  <>
+                    <b>Search Results</b> · {filteredProducts.length} matching &amp; related items
+                  </>
+                ) : (
+                  <>
+                    <b>{filteredProducts.length}</b> products available
+                  </>
+                )}
               </span>
               {isFeatured && (
                 <span

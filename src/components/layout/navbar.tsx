@@ -12,11 +12,15 @@ import {
   X,
   Heart,
   LayoutDashboard,
+  MapPin,
+  Percent,
+  Zap,
 } from "lucide-react";
-import { APP_NAME, STORE_PHONE, STORE_PHONE_TEL } from "@/lib/constants";
+import { APP_NAME, FREE_DELIVERY_MIN, STORE_PHONE, STORE_PHONE_TEL } from "@/lib/constants";
 import { CallStoreButton } from "@/components/call-store-button";
 import { useAuth } from "@/hooks/use-auth";
 import { useStoreSettings } from "@/hooks/use-store-settings";
+import { normalizeHomeThemePrefs, readLocalHomeTheme } from "@/utils/home-theme-prefs";
 import { getDefaultAdminRoute, getRolePortalLabel } from "@/utils/roles";
 import { useCartStore } from "@/store/cart-store";
 import { SearchBar } from "@/components/search-bar";
@@ -38,6 +42,11 @@ export function Navbar() {
   const { profile, isStaff } = useAuth();
   const { settings } = useStoreSettings();
   const customLogo = settings?.store_logo_url?.trim() || "";
+  const homeTheme = settings?.home_theme
+    ? normalizeHomeThemePrefs(settings.home_theme)
+    : readLocalHomeTheme();
+  const accentBtn = homeTheme?.buttonAccentColor || "var(--site-primary)";
+  const navbarBg = homeTheme?.navbarBgColor || "#ffffff";
   const { getItemCount, setOpen } = useCartStore();
   const itemCount = mounted ? getItemCount() : 0;
 
@@ -45,6 +54,7 @@ export function Navbar() {
     return null;
   }
 
+  const isHomePage = pathname === "/";
   const isCatalogPage = Boolean(
     pathname?.startsWith("/products") ||
     pathname?.startsWith("/categories") ||
@@ -55,65 +65,120 @@ export function Navbar() {
     <>
       <header
         data-main-navbar="true"
+        style={{ backgroundColor: navbarBg }}
         className={cn(
-          "main-website-header sticky top-0 z-40 border-b border-green-100 bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/80",
-          isCatalogPage && "hidden md:block"
+          "main-website-header sticky top-0 z-40 backdrop-blur transition-colors",
+          !isHomePage && "border-b border-gray-200/80",
+          (isCatalogPage || isHomePage) && "hidden md:block"
         )}
       >
         <div className="container mx-auto px-4">
-          <div className="flex h-16 items-center justify-between gap-4">
-            <Link href="/" className="group flex shrink-0 items-center gap-2.5">
-              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-green-200 bg-white p-0.5 shadow-sm transition-transform group-hover:scale-105">
-                {customLogo ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={customLogo}
-                    alt={settings?.store_name || APP_NAME}
-                    onError={(e) => {
-                      if (!e.currentTarget.src.endsWith("/logo.png")) {
-                        e.currentTarget.src = "/logo.png";
-                      }
-                    }}
-                    className="h-full w-full rounded-full object-contain"
-                  />
-                ) : (
-                  <Image
-                    src="/logo.png"
-                    alt={APP_NAME}
-                    width={40}
-                    height={40}
-                    priority
-                    className="h-full w-full rounded-full object-contain"
-                  />
-                )}
+          <div className="flex h-16 items-center justify-between gap-3">
+            <div className="flex items-center gap-3 shrink-0">
+              <Link href="/" className="group flex shrink-0 items-center gap-2">
+                <div
+                  className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white p-0.5 shadow-sm transition-transform group-hover:scale-105"
+                  style={{ borderColor: "var(--site-accent)" }}
+                >
+                  {customLogo ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={customLogo}
+                      alt={settings?.store_name || APP_NAME}
+                      onError={(e) => {
+                        if (!e.currentTarget.src.endsWith("/logo.png")) {
+                          e.currentTarget.src = "/logo.png";
+                        }
+                      }}
+                      className="h-full w-full rounded-full object-contain"
+                    />
+                  ) : (
+                    <Image
+                      src="/logo.png"
+                      alt={APP_NAME}
+                      width={36}
+                      height={36}
+                      priority
+                      className="h-full w-full rounded-full object-contain"
+                    />
+                  )}
+                </div>
+                <div className="flex flex-col">
+                  <span className="hidden text-base font-black leading-tight sm:inline" style={{ color: "var(--site-header-start)" }}>
+                    {settings?.store_name || APP_NAME}
+                  </span>
+                  <span className="text-sm font-black sm:hidden" style={{ color: "var(--site-header-start)" }}>OGS</span>
+                  <span className="hidden text-[10px] font-semibold uppercase tracking-wider sm:inline" style={{ color: "var(--site-primary)" }}>
+                    Vapi · Free Delivery ₹{FREE_DELIVERY_MIN}+
+                  </span>
+                </div>
+              </Link>
+
+              {/* JioMart-style Quick | Shop All Pill Switcher */}
+              <div className="hidden xl:flex items-center rounded-full bg-gray-100 p-0.5 text-xs font-bold border border-gray-200/70">
+                <Link
+                  href="/products?deals=true"
+                  className="flex items-center gap-1 rounded-full px-3 py-1 text-gray-700 hover:text-gray-950 transition"
+                >
+                  <Zap className="h-3 w-3 text-amber-500" />
+                  <span>Quick Deals</span>
+                </Link>
+                <Link
+                  href="/products"
+                  style={{ backgroundColor: accentBtn }}
+                  className="rounded-full px-3 py-1 text-white shadow-2xs transition hover:opacity-90"
+                >
+                  Shop All
+                </Link>
               </div>
-              <div className="flex flex-col">
-                <span className="hidden text-base font-bold leading-tight text-green-900 sm:inline">{APP_NAME}</span>
-                <span className="text-sm font-bold text-green-900 sm:hidden">OGS</span>
-                <span className="hidden text-[10px] font-semibold uppercase tracking-wider text-green-600 sm:inline">Fresh &amp; Daily Grocery</span>
-              </div>
-            </Link>
+
+              {/* Delivery Location Pill */}
+              <Link
+                href="/track-order"
+                className="hidden lg:flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100/80 transition"
+              >
+                <MapPin className="h-3.5 w-3.5 shrink-0" style={{ color: accentBtn }} />
+                <div className="leading-tight">
+                  <span className="block text-[10px] font-semibold text-gray-400">Delivering to</span>
+                  <span className="block text-[11px] font-bold text-gray-800">Vapi, Gujarat</span>
+                </div>
+              </Link>
+            </div>
 
             <div className="hidden flex-1 max-w-xl md:block">
               <SearchBar />
             </div>
 
-            <nav className="hidden items-center gap-6 lg:flex">
-              {navLinks.map((link) => (
-                <Link
-                  key={link.href}
-                  href={link.href}
-                  className="text-sm font-medium text-gray-700 hover:text-green-700 transition"
-                >
-                  {link.label}
-                </Link>
-              ))}
-            </nav>
+            {!isHomePage && (
+              <nav className="hidden items-center gap-5 xl:flex">
+                {navLinks.map((link) => (
+                  <Link
+                    key={link.href}
+                    href={link.href}
+                    className={cn(
+                      "text-sm font-medium transition hover:opacity-80 whitespace-nowrap",
+                      pathname === link.href ? "font-bold text-[var(--site-primary)]" : "text-gray-700 hover:text-[var(--site-primary)]"
+                    )}
+                  >
+                    {link.label}
+                  </Link>
+                ))}
+              </nav>
+            )}
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <Link
+                href="/products?deals=true"
+                className="hidden sm:flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 transition"
+                title="Offers & Deals"
+                aria-label="Offers & Deals"
+              >
+                <Percent className="h-4 w-4" />
+              </Link>
               <a
                 href={STORE_PHONE_TEL}
-                className="hidden items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium text-green-700 hover:bg-green-50 border border-green-200 md:flex transition"
+                style={{ color: "var(--site-primary)", borderColor: "var(--site-primary)" }}
+                className="hidden items-center gap-1 rounded-full px-3 py-1 text-xs font-bold hover:bg-gray-50 border/30 border xl:flex transition"
               >
                 {STORE_PHONE}
               </a>
@@ -125,7 +190,10 @@ export function Navbar() {
               >
                 <ShoppingCart className="h-5 w-5" />
                 {itemCount > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-green-600 text-xs font-bold text-white shadow-xs">
+                  <span
+                    className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold text-white shadow-xs"
+                    style={{ backgroundColor: accentBtn }}
+                  >
                     {itemCount > 9 ? "9+" : itemCount}
                   </span>
                 )}
@@ -160,7 +228,8 @@ export function Navbar() {
               ) : (
                 <Link
                   href="/auth/login"
-                  className="hidden rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-green-700 transition sm:block"
+                  style={{ backgroundColor: accentBtn }}
+                  className="hidden rounded-lg px-4 py-2 text-sm font-bold text-white shadow-sm hover:opacity-90 transition sm:block"
                 >
                   Sign In
                 </Link>

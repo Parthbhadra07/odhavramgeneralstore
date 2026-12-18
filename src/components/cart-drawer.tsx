@@ -398,7 +398,7 @@ export function CartDrawer() {
 
               <Button
                 type="button"
-                className="flex-1 font-bold shadow-md bg-blue-700 hover:bg-blue-800 text-white gap-2 py-3"
+                className="flex-1 font-bold shadow-md text-white gap-2 py-3"
                 onClick={goToCheckout}
               >
                 <span>Proceed to Checkout</span>

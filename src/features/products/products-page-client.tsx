@@ -9,6 +9,7 @@ import { MobileCatalogView } from "@/features/products/mobile-catalog-view";
 import { productService } from "@/services/product.service";
 import { categoryService } from "@/services/category.service";
 import { getCatalogCachedAt } from "@/lib/offline/product-cache";
+import { smartSearchProducts } from "@/utils/smart-search";
 import type { Product, Category, ProductSort } from "@/types/database";
 
 const PAGE_BATCH_SIZE = 36;
@@ -103,14 +104,9 @@ export function ProductsPageClient() {
     }
 
     if (searchQuery && searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.brand?.toLowerCase().includes(q) ||
-          p.barcode?.toLowerCase().includes(q) ||
-          p.categories?.name?.toLowerCase().includes(q)
-      );
+      list = smartSearchProducts(list, searchQuery, {
+        includeRelated: !selectedCategory,
+      });
     }
 
     if (minPrice) {

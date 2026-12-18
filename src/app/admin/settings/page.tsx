@@ -12,6 +12,9 @@ import {
   RotateCcw,
   Upload,
   Trash2,
+  Palette,
+  Sparkles,
+  Eye,
 } from "lucide-react";
 import {
   getFinancialYearList,
@@ -58,6 +61,15 @@ import {
   type StampSizeScale,
 } from "@/utils/stamp-prefs";
 import { buildShopStampSvgHtml } from "@/utils/print-stamp";
+import {
+  DEFAULT_HOME_THEME,
+  FESTIVAL_EFFECT_OPTIONS,
+  HOME_THEME_PRESETS,
+  normalizeHomeThemePrefs,
+  type HomeSeasonalMotif,
+  type HomeThemePrefs,
+} from "@/utils/home-theme-prefs";
+import { FestivalCardCorner, FestivalEffects, getFestivalGreeting } from "@/components/home/festival-effects";
 
 async function resizeLogoFileToDataUrl(file: File): Promise<string> {
   const rawUrl = await new Promise<string>((resolve, reject) => {
@@ -102,6 +114,7 @@ async function resizeLogoFileToDataUrl(file: File): Promise<string> {
 export default function AdminSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [activeThemeHighlight, setActiveThemeHighlight] = useState<string | null>(null);
   const [form, setForm] = useState({
     store_name: "",
     store_mobile: "",
@@ -137,6 +150,10 @@ export default function AdminSettingsPage() {
   const [stampForm, setStampForm] = useState<ShopStampPrefs>(() => ({
     ...DEFAULT_STAMP_PREFS,
   }));
+  const [homeThemeForm, setHomeThemeForm] = useState<HomeThemePrefs>(() => ({
+    ...DEFAULT_HOME_THEME,
+  }));
+  const [savingTheme, setSavingTheme] = useState(false);
   const [savingStamp, setSavingStamp] = useState(false);
   const [savingLogo, setSavingLogo] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -184,6 +201,7 @@ export default function AdminSettingsPage() {
         invoice_terms: s.invoice_terms ?? "1. GOODS ONCE SOLD WILL NOT BE ACCEPTED.\n2. CHEQUE RETURN CHARGES RS.500 WILL BE TAKEN EXTRA.\n3. ALL DISPUTES SUBJECT TO LOCAL JURISDICTION.",
       });
       setStampForm(syncStampPrefsFromStoreSettings(s.stamp_prefs));
+      setHomeThemeForm(normalizeHomeThemePrefs(s.home_theme));
       setLoading(false);
     });
   }, []);
@@ -235,6 +253,20 @@ export default function AdminSettingsPage() {
     }
   };
 
+  const handleSaveHomeTheme = async () => {
+    setSavingTheme(true);
+    try {
+      const normalized = normalizeHomeThemePrefs(homeThemeForm);
+      await settingsService.update({ home_theme: normalized });
+      setHomeThemeForm(normalized);
+      toast.success("Home page colors & theme saved!");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save home theme");
+    } finally {
+      setSavingTheme(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -265,6 +297,7 @@ export default function AdminSettingsPage() {
         bank_branch: form.bank_branch.trim() || null,
         invoice_terms: form.invoice_terms.trim() || null,
         stamp_prefs: normalizedStamp,
+        home_theme: normalizeHomeThemePrefs(homeThemeForm),
       });
       setActiveFinancialYearCode(form.active_financial_year);
       setLocalReceiptWidth(form.receipt_width);
@@ -1173,6 +1206,412 @@ export default function AdminSettingsPage() {
                   />
                   <span>Include compact monochrome Shop Stamp on Thermal Receipts</span>
                 </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Home Page Theme & Color Customizer */}
+        <section className="admin-card p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="admin-section-title flex items-center gap-2">
+                <Palette className="h-5 w-5 text-rose-600" />
+                Customer Website Theme, Colors &amp; Festival Studio
+              </h2>
+              <p className="mt-0.5 text-xs text-gray-500">
+                Hover or pick any color or festival below — the Live Website Preview highlights the exact area changing in real time.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setHomeThemeForm({ ...DEFAULT_HOME_THEME })}
+              >
+                <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                Reset
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                loading={savingTheme}
+                onClick={handleSaveHomeTheme}
+              >
+                Save Website Theme
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-6 xl:grid-cols-12 items-start">
+            {/* LEFT: Controls */}
+            <div className="xl:col-span-7 space-y-5">
+              {/* Quick Presets */}
+              <div>
+                <p className="mb-2 text-xs font-bold text-gray-700">1. Quick Festival &amp; Color Presets</p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {HOME_THEME_PRESETS.map((preset) => {
+                    const isSelected = homeThemeForm.presetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          setHomeThemeForm((prev) => ({
+                            ...prev,
+                            presetId: preset.id,
+                            navbarBgColor: "#ffffff",
+                            footerBgColor: preset.prefs.headerBgStart,
+                            ...preset.prefs,
+                          }))
+                        }
+                        className={`flex items-center gap-2 rounded-xl border p-2 text-left text-xs font-semibold transition cursor-pointer ${
+                          isSelected
+                            ? "border-blue-600 bg-blue-50/70 ring-1 ring-blue-600"
+                            : "border-gray-200 bg-white hover:bg-gray-50"
+                        }`}
+                      >
+                        <span
+                          className="h-6 w-6 shrink-0 rounded-full border border-black/10 shadow-2xs"
+                          style={{
+                            background: `linear-gradient(135deg, ${preset.prefs.headerBgStart}, ${preset.prefs.headerBgEnd})`,
+                          }}
+                        />
+                        <span className="truncate">{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Festival Animation Selector */}
+              <div
+                className="pt-3 border-t"
+                onMouseEnter={() => setActiveThemeHighlight("seasonalMotif")}
+                onMouseLeave={() => setActiveThemeHighlight(null)}
+              >
+                <p className="mb-2 flex items-center gap-1.5 text-xs font-bold text-gray-700">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                  2. Festival Animation Effect (Santa, Holi Balloons &amp; Pichkari, Uttarayan Kites, Diwali &amp; More)
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1 scrollbar-thin">
+                  {FESTIVAL_EFFECT_OPTIONS.map((fest) => {
+                    const active =
+                      (homeThemeForm.seasonalMotif === "winter" ? "christmas" : homeThemeForm.seasonalMotif) ===
+                      fest.id;
+                    return (
+                      <button
+                        key={fest.id}
+                        type="button"
+                        onClick={() =>
+                          setHomeThemeForm((prev) => ({
+                            ...prev,
+                            seasonalMotif: fest.id as HomeSeasonalMotif,
+                          }))
+                        }
+                        className={`rounded-xl border p-2 text-left transition cursor-pointer ${
+                          active
+                            ? "border-amber-500 bg-amber-50/80 ring-1 ring-amber-500"
+                            : "border-gray-200 bg-white hover:bg-gray-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-gray-900">
+                          <span>{fest.emoji}</span>
+                          <span className="truncate">{fest.label.split("(")[0].trim()}</span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] text-gray-500 line-clamp-1">{fest.shortDesc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Interactive Color Pickers */}
+              <div className="pt-3 border-t">
+                <p className="mb-2 text-xs font-bold text-gray-700">
+                  3. Website Colors (hover or pick a color to highlight that area on preview)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                  {[
+                    ["navbarBgColor", "Top Navbar Background", "#ffffff", "Navbar strip background"],
+                    ["headerBgStart", "Hero & Strip Top Color", "#7f1d1d", "Delivery bar + Hero top"],
+                    ["headerBgEnd", "Hero & Strip Bottom Color", "#b91c1c", "Delivery bar + Hero bottom"],
+                    ["accentColor", "Category 'From ₹' Bar", "#b4864b", "Bottom strip on categories"],
+                    ["bestsellerBgStart", "Bestsellers Top Color", "#dc2626", "Bestsellers banner top"],
+                    ["bestsellerBgEnd", "Bestsellers Bottom Color", "#b91c1c", "Bestsellers banner bottom"],
+                    ["buttonAccentColor", "Buttons & Cart Accent", "#1d4ed8", "ADD+, Cart badge & links"],
+                    ["pageBgTint", "Website Page Background", "#f8fafc", "Outer page backdrop"],
+                    ["footerBgColor", "Footer Background", "#7f1d1d", "Bottom footer background"],
+                  ].map(([fieldKey, label, fallback, desc]) => {
+                    const currentVal = String(
+                      homeThemeForm[fieldKey as keyof HomeThemePrefs] || fallback
+                    );
+                    const isFocused = activeThemeHighlight === fieldKey;
+                    return (
+                      <label
+                        key={fieldKey}
+                        onMouseEnter={() => setActiveThemeHighlight(fieldKey)}
+                        onMouseLeave={() => setActiveThemeHighlight(null)}
+                        onFocus={() => setActiveThemeHighlight(fieldKey)}
+                        className={`block rounded-xl border p-2 transition cursor-pointer ${
+                          isFocused
+                            ? "border-amber-500 bg-amber-50/50 ring-1 ring-amber-400"
+                            : "border-gray-200 bg-white hover:border-gray-300"
+                        }`}
+                      >
+                        <span className="block font-bold text-gray-800">{label}</span>
+                        <span className="mb-1.5 block text-[10px] text-gray-500">{desc}</span>
+                        <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2 py-1">
+                          <input
+                            type="color"
+                            value={currentVal}
+                            onChange={(e) => {
+                              setActiveThemeHighlight(fieldKey);
+                              setHomeThemeForm((prev) => ({
+                                ...prev,
+                                presetId: "custom",
+                                [fieldKey]: e.target.value,
+                              }));
+                            }}
+                            className="h-6 w-8 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+                          />
+                          <span className="font-mono text-[11px] font-semibold text-gray-700">
+                            {currentVal}
+                          </span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Hero Copy */}
+              <div className="grid gap-3 sm:grid-cols-2 pt-3 border-t">
+                <Input
+                  label="Hero Badge Text"
+                  value={homeThemeForm.heroBadgeText}
+                  onChange={(e) =>
+                    setHomeThemeForm((prev) => ({ ...prev, heroBadgeText: e.target.value }))
+                  }
+                />
+                <Input
+                  label="Bestsellers Section Heading"
+                  value={homeThemeForm.bestsellerTitle}
+                  onChange={(e) =>
+                    setHomeThemeForm((prev) => ({ ...prev, bestsellerTitle: e.target.value }))
+                  }
+                />
+                <div className="sm:col-span-2">
+                  <Input
+                    label="Hero Main Headline"
+                    value={homeThemeForm.heroTitle}
+                    onChange={(e) =>
+                      setHomeThemeForm((prev) => ({ ...prev, heroTitle: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input
+                    label="Hero Subtitle"
+                    value={homeThemeForm.heroSubtitle}
+                    onChange={(e) =>
+                      setHomeThemeForm((prev) => ({ ...prev, heroSubtitle: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* RIGHT: Sticky Interactive Live Website Preview */}
+            <div className="xl:col-span-5 xl:sticky xl:top-6 space-y-2.5">
+              <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs">
+                <span className="flex items-center gap-1.5 font-bold text-gray-800">
+                  <Eye className="h-4 w-4 text-blue-600" />
+                  Live Website Preview
+                </span>
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                  {activeThemeHighlight
+                    ? `Editing: ${
+                        (
+                          {
+                            navbarBgColor: "Top Navbar",
+                            headerBgStart: "Hero & Delivery Top",
+                            headerBgEnd: "Hero & Delivery Bottom",
+                            accentColor: "Category 'From ₹' Bars",
+                            bestsellerBgStart: "Bestsellers Top",
+                            bestsellerBgEnd: "Bestsellers Bottom",
+                            buttonAccentColor: "Buttons & Cart Accent",
+                            pageBgTint: "Page Background",
+                            footerBgColor: "Website Footer",
+                            seasonalMotif: "Festival Animation",
+                          } as Record<string, string>
+                        )[activeThemeHighlight] || activeThemeHighlight
+                      }`
+                    : "Hover any color to spotlight"}
+                </span>
+              </div>
+
+              <div
+                className={`rounded-2xl border border-gray-300 overflow-hidden shadow-md transition-all ${
+                  activeThemeHighlight === "pageBgTint" ? "ring-4 ring-amber-400 ring-offset-2" : ""
+                }`}
+                style={{ backgroundColor: homeThemeForm.pageBgTint }}
+              >
+                {/* Preview Navbar + Connected JioMart Folder Tab */}
+                <div
+                  className={`border-b border-black/10 px-3 pt-2 transition-all ${
+                    activeThemeHighlight === "navbarBgColor" ? "ring-3 ring-inset ring-amber-400" : ""
+                  }`}
+                  style={{
+                    backgroundColor: homeThemeForm.navbarBgColor || "#ffffff",
+                    color: homeThemeForm.headerBgStart,
+                  }}
+                >
+                  <div className="flex items-center justify-between text-[11px] font-bold pb-1.5">
+                    <span>Odhavram General Store</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9.5px] font-black text-white transition-all ${
+                        activeThemeHighlight === "buttonAccentColor" ? "ring-3 ring-amber-400 scale-105" : ""
+                      }`}
+                      style={{ backgroundColor: homeThemeForm.buttonAccentColor }}
+                    >
+                      Cart (2)
+                    </span>
+                  </div>
+                  <div className="flex items-end gap-2 text-[9.5px] font-semibold">
+                    <span
+                      className="rounded-t-lg px-2.5 py-1 text-white font-bold"
+                      style={{ backgroundColor: homeThemeForm.headerBgStart }}
+                    >
+                      Smart Buys
+                    </span>
+                    <span className="pb-1 text-gray-500">Explore All</span>
+                    <span className="pb-1 text-gray-500">Daily Needs</span>
+                  </div>
+                </div>
+
+                {/* Preview Full-Bleed Hero Stage WITH Live Festival Animations & Blended Cards */}
+                <div
+                  className={`relative overflow-hidden px-3 pt-4 pb-3.5 text-center text-white transition-all ${
+                    activeThemeHighlight === "headerBgStart" ||
+                    activeThemeHighlight === "headerBgEnd" ||
+                    activeThemeHighlight === "seasonalMotif"
+                      ? "ring-3 ring-inset ring-amber-400"
+                      : ""
+                  }`}
+                  style={{
+                    background: `linear-gradient(180deg, ${homeThemeForm.headerBgStart}, ${homeThemeForm.headerBgEnd})`,
+                  }}
+                >
+                  <div className="relative min-h-[72px] flex flex-col items-center justify-center">
+                    <FestivalEffects motif={homeThemeForm.seasonalMotif} compact={true} />
+                    <div className="relative z-10">
+                      {(() => {
+                        const greet = getFestivalGreeting(homeThemeForm.seasonalMotif);
+                        return greet ? (
+                          <>
+                            <p className="text-[9px] font-black tracking-[0.2em] text-amber-100">
+                              {greet.topLine}
+                            </p>
+                            <p className="font-serif text-base font-black text-amber-300 leading-none">
+                              {greet.mainLine}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <span className="inline-block rounded-full bg-white/20 px-2 py-0.5 text-[8.5px] font-bold">
+                              {homeThemeForm.heroBadgeText}
+                            </span>
+                            <p className="mt-0.5 text-xs font-black leading-tight drop-shadow-2xs">
+                              {homeThemeForm.heroTitle}
+                            </p>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                  <div className="relative z-10 mt-2.5 grid grid-cols-3 gap-1.5">
+                    {["Dairy", "Snacks", "Grains"].map((sample) => (
+                      <div key={sample} className="relative overflow-hidden rounded-lg bg-white text-gray-900 shadow-xs">
+                        <FestivalCardCorner motif={homeThemeForm.seasonalMotif} position="top-left" />
+                        <div className="py-2 text-[9.5px] font-black" style={{ color: homeThemeForm.headerBgStart }}>
+                          {sample}
+                        </div>
+                        <div
+                          className={`relative py-0.5 text-[9px] font-black text-white transition-all ${
+                            activeThemeHighlight === "accentColor" ? "ring-2 ring-amber-300 scale-105" : ""
+                          }`}
+                          style={{ backgroundColor: homeThemeForm.accentColor }}
+                        >
+                          <span>From ₹25</span>
+                          <FestivalCardCorner motif={homeThemeForm.seasonalMotif} position="bottom-right" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Preview Live Ad Strip */}
+                <div className="px-2.5 pb-2">
+                  <div className="rounded-lg bg-gradient-to-r from-rose-700 to-amber-600 px-3 py-2 text-white flex items-center justify-between text-[10px]">
+                    <span className="font-bold">Ad Banner Carousel (from Admin Products)</span>
+                    <span className="rounded bg-white px-2 py-0.5 font-black text-gray-900 text-[9px]">
+                      Offers →
+                    </span>
+                  </div>
+                </div>
+
+                {/* Preview Sample Product Card + ADD+ CTA */}
+                <div className="px-2.5 pb-2">
+                  <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white p-2.5 text-xs shadow-2xs">
+                    <div>
+                      <p className="text-[10px] font-bold text-gray-900">Sample Product · Amul Milk</p>
+                      <p className="text-[10px] font-black" style={{ color: homeThemeForm.buttonAccentColor }}>
+                        ₹33 / Ltr
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-lg border-2 bg-white px-2.5 py-0.5 text-[10px] font-black transition-all ${
+                        activeThemeHighlight === "buttonAccentColor" ? "ring-3 ring-amber-400 scale-105" : ""
+                      }`}
+                      style={{
+                        borderColor: homeThemeForm.buttonAccentColor,
+                        color: homeThemeForm.buttonAccentColor,
+                      }}
+                    >
+                      ADD +
+                    </span>
+                  </div>
+                </div>
+
+                {/* Preview Bestsellers Strip */}
+                <div className="px-2.5 pb-2">
+                  <div
+                    className={`rounded-xl px-3 py-2 text-center text-xs font-black text-white shadow-2xs transition-all ${
+                      activeThemeHighlight === "bestsellerBgStart" || activeThemeHighlight === "bestsellerBgEnd"
+                        ? "ring-3 ring-amber-400"
+                        : ""
+                    }`}
+                    style={{
+                      background: `linear-gradient(180deg, ${homeThemeForm.bestsellerBgStart}, ${homeThemeForm.bestsellerBgEnd})`,
+                    }}
+                  >
+                    ✨ {homeThemeForm.bestsellerTitle} ✨
+                  </div>
+                </div>
+
+                {/* Preview Footer */}
+                <div
+                  className={`px-4 py-2.5 text-center text-[10px] font-semibold text-white/95 transition-all ${
+                    activeThemeHighlight === "footerBgColor" ? "ring-3 ring-inset ring-amber-400" : ""
+                  }`}
+                  style={{
+                    backgroundColor: homeThemeForm.footerBgColor || homeThemeForm.headerBgStart,
+                  }}
+                >
+                  Footer · Odhavram General Store · Vapi
+                </div>
               </div>
             </div>
           </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ProductImage } from "@/components/product-image";
 import { ImageModal } from "@/components/ui/image-modal";
 import { formatPrice } from "@/utils/format";
@@ -9,17 +9,31 @@ import { formatQuantityLabel, isLooseProduct } from "@/utils/loose-qty";
 import { AddToCartButton } from "@/features/products/add-to-cart-button";
 import { Badge } from "@/components/ui/badge";
 import { productService } from "@/services/product.service";
+import { useCartStore } from "@/store/cart-store";
+import { useMounted } from "@/hooks/use-mounted";
 import type { Product } from "@/types/database";
 import Link from "next/link";
-import { Maximize2 } from "lucide-react";
+import { ArrowLeft, Maximize2, ShoppingBag } from "lucide-react";
 
 export function ProductDetailClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const slug = searchParams.get("slug") ?? "";
+  const mounted = useMounted();
+  const { getItemCount, setOpen: setCartOpen } = useCartStore();
+  const cartCount = mounted ? getItemCount() : 0;
   const [product, setProduct] = useState<Product | null>(null);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
   const [showImageModal, setShowImageModal] = useState(false);
+
+  const handleBack = () => {
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push("/products");
+    }
+  };
 
   useEffect(() => {
     if (!slug) {
@@ -52,13 +66,52 @@ export function ProductDetailClient() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8 pb-24 md:pb-8">
-      {offline && (
-        <p className="mb-4 rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-900">
-          Offline — product details from cache.
-        </p>
-      )}
-      <div className="grid gap-8 lg:grid-cols-2">
+    <div className="min-h-screen pb-24 md:pb-8">
+      {/* Notch-safe sticky top navigation bar with Back button */}
+      <div className="sticky top-0 z-30 border-b border-gray-200/80 bg-white/95 backdrop-blur-md pt-[env(safe-area-inset-top)] md:static md:border-b-0 md:bg-transparent md:pt-4">
+        <div className="container mx-auto flex items-center justify-between gap-3 px-4 py-2.5 md:py-1">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-sm font-bold text-gray-800 shadow-2xs transition hover:bg-gray-100 active:scale-95 cursor-pointer"
+            aria-label="Go back"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back</span>
+          </button>
+
+          {product.name && (
+            <span className="truncate text-xs font-semibold text-gray-500 md:hidden">
+              {product.name}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-700 shadow-2xs md:hidden"
+            aria-label="Open cart"
+          >
+            <ShoppingBag className="h-4 w-4" />
+            {cartCount > 0 && (
+              <span
+                style={{ backgroundColor: "var(--site-primary)" }}
+                className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-black text-white"
+              >
+                {cartCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      <div className="container mx-auto px-4 pt-4 pb-8 md:pt-4">
+        {offline && (
+          <p className="mb-4 rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-900">
+            Offline — product details from cache.
+          </p>
+        )}
+        <div className="grid gap-8 lg:grid-cols-2">
         <div className="relative aspect-square overflow-hidden rounded-2xl bg-white border border-gray-100 p-6 flex items-center justify-center shadow-xs group">
           <ProductImage
             src={product.image_url}
@@ -124,6 +177,7 @@ export function ProductDetailClient() {
             <AddToCartButton product={product} />
           </div>
         </div>
+      </div>
       </div>
 
       {showImageModal && (

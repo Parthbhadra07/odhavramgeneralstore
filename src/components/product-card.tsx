@@ -97,7 +97,10 @@ export const ProductCard = memo(function ProductCard({ product, className }: Pro
             />
             {/* Quantity added badge over product card */}
             {inCartQty > 0 && (
-              <div className="absolute left-2 top-2 z-10 flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white shadow-md ring-2 ring-white">
+              <div
+                style={{ backgroundColor: "var(--site-primary)" }}
+                className="absolute left-2 top-2 z-10 flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold text-white shadow-md ring-2 ring-white"
+              >
                 <Check className="h-3 w-3 stroke-[3]" />
                 <span>{formatQuantityLabel(inCartQty, product)} in cart</span>
               </div>
@@ -148,7 +151,7 @@ export const ProductCard = memo(function ProductCard({ product, className }: Pro
                 {product.categories.name}
               </p>
             )}
-            <p className="mt-2 text-lg font-bold text-green-700">
+            <p className="mt-2 text-lg font-bold" style={{ color: "var(--site-primary)" }}>
               {formatPrice(product.price)}
               {isLoose && (
                 <span className="ml-1 text-xs font-medium text-gray-500">

@@ -11,6 +11,12 @@ import {
   setStampPrefs,
   syncStampPrefsFromStoreSettings,
 } from "@/utils/stamp-prefs";
+import {
+  DEFAULT_HOME_THEME,
+  normalizeHomeThemePrefs,
+  readLocalHomeTheme,
+  writeLocalHomeTheme,
+} from "@/utils/home-theme-prefs";
 
 const DEFAULT_SETTINGS: Omit<StoreSettings, "id" | "created_at" | "updated_at"> = {
   store_name: APP_NAME,
@@ -38,10 +44,12 @@ const DEFAULT_SETTINGS: Omit<StoreSettings, "id" | "created_at" | "updated_at"> 
   invoice_terms:
     "1. GOODS ONCE SOLD WILL NOT BE ACCEPTED.\n2. CHEQUE RETURN CHARGES RS.500 WILL BE TAKEN EXTRA.\n3. ALL DISPUTES SUBJECT TO LOCAL JURISDICTION.",
   stamp_prefs: null,
+  home_theme: DEFAULT_HOME_THEME,
 };
 
 const OPTIONAL_MIGRATION_COLUMNS = [
   "stamp_prefs",
+  "home_theme",
   "active_financial_year",
   "enable_loyalty_points",
   "loyalty_point_value",
@@ -155,6 +163,15 @@ export const settingsService = {
       }
       // Sync local stamp prefs from DB only if no unsynced local stamp changes exist
       syncStampPrefsFromStoreSettings(merged.stamp_prefs);
+      const localHomeTheme = readLocalHomeTheme();
+      if (merged.home_theme) {
+        merged.home_theme = normalizeHomeThemePrefs(merged.home_theme);
+        writeLocalHomeTheme(merged.home_theme);
+      } else if (localHomeTheme) {
+        merged.home_theme = localHomeTheme;
+      } else {
+        merged.home_theme = { ...DEFAULT_HOME_THEME };
+      }
     }
 
     cachedSettings = merged;
@@ -273,6 +290,11 @@ export const settingsService = {
         markSynced: !strippedColumns.has("stamp_prefs"),
         markPending: strippedColumns.has("stamp_prefs"),
       });
+    }
+
+    if (updates.home_theme !== undefined) {
+      const normalizedHome = normalizeHomeThemePrefs(updates.home_theme);
+      writeLocalHomeTheme(normalizedHome);
     }
 
     const merged: StoreSettings = {
