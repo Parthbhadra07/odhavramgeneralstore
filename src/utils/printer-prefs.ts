@@ -66,9 +66,17 @@ export function getLocalReceiptWidth(): ReceiptWidth | null {
     : null;
 }
 
-export function setLocalReceiptWidth(width: ReceiptWidth) {
-  localStorage.setItem(WIDTH_KEY, width);
-  window.dispatchEvent(new CustomEvent("ogs-printer-settings-changed"));
+export function setLocalReceiptWidth(
+  width: ReceiptWidth,
+  options?: { silent?: boolean }
+) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(WIDTH_KEY, width);
+    if (!options?.silent) {
+      window.dispatchEvent(new CustomEvent("ogs-printer-settings-changed"));
+    }
+  } catch {}
 }
 
 export function getAutoPrintPreference(): boolean {
@@ -76,9 +84,17 @@ export function getAutoPrintPreference(): boolean {
   return localStorage.getItem(AUTO_PRINT_KEY) !== "0";
 }
 
-export function setAutoPrintPreference(enabled: boolean) {
-  localStorage.setItem(AUTO_PRINT_KEY, enabled ? "1" : "0");
-  window.dispatchEvent(new CustomEvent("ogs-printer-settings-changed"));
+export function setAutoPrintPreference(
+  enabled: boolean,
+  options?: { silent?: boolean }
+) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(AUTO_PRINT_KEY, enabled ? "1" : "0");
+    if (!options?.silent) {
+      window.dispatchEvent(new CustomEvent("ogs-printer-settings-changed"));
+    }
+  } catch {}
 }
 
 export function getPrinterName(): string {
@@ -87,12 +103,18 @@ export function getPrinterName(): string {
 }
 
 export function setPrinterName(name: string) {
-  localStorage.setItem(PRINTER_NAME_KEY, name.trim());
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PRINTER_NAME_KEY, name.trim());
+  } catch {}
 }
 
 export function resolveReceiptWidth(
   storeWidth?: ReceiptWidth | null
 ): ReceiptWidth {
-  return getLocalReceiptWidth() ?? storeWidth ?? "80mm";
+  if (storeWidth && VALID_RECEIPT_WIDTHS.has(storeWidth)) {
+    return storeWidth;
+  }
+  return getLocalReceiptWidth() ?? "80mm";
 }
 

@@ -15,6 +15,7 @@ import {
   inventoryService,
   generateEan13,
   generateBarcode,
+  settingsService,
 } from "@/services/erp";
 import {
   barcodeLabelService,
@@ -33,6 +34,7 @@ import {
 import {
   BARCODE_FONT_OPTIONS,
   BARCODE_PAPER_OPTIONS,
+  collectCurrentStorePrintPrefs,
   getBarcodePrinterPrefs,
   PRINT_DENSITY_OPTIONS,
   mergeBarcodeConfig,
@@ -111,22 +113,29 @@ export default function BarcodeLabelsPage() {
   }, [productSearch]);
 
   useEffect(() => {
-    const prefs = getBarcodePrinterPrefs();
-    setConfig((c) => ({
-      ...c,
-      paperType: prefs.paperType ?? c.paperType,
-      printDensity: prefs.printDensity ?? c.printDensity,
-      fontFamily: prefs.fontFamily ?? c.fontFamily,
-      printerType: prefs.printerType ?? c.printerType,
-      fontSize: prefs.fontSize ?? c.fontSize,
-      labelWidthMm: prefs.labelWidthMm ?? c.labelWidthMm,
-      labelHeightMm: prefs.labelHeightMm ?? c.labelHeightMm,
-      barcodeHeight: prefs.barcodeHeight ?? c.barcodeHeight,
-      format: prefs.format ?? c.format,
-    }));
-    if (prefs.sizePreset) {
-      setSizePreset(prefs.sizePreset);
-    }
+    const applyPrefs = () => {
+      const prefs = getBarcodePrinterPrefs();
+      setConfig((c) => ({
+        ...c,
+        paperType: prefs.paperType ?? c.paperType,
+        printDensity: prefs.printDensity ?? c.printDensity,
+        fontFamily: prefs.fontFamily ?? c.fontFamily,
+        printerType: prefs.printerType ?? c.printerType,
+        fontSize: prefs.fontSize ?? c.fontSize,
+        labelWidthMm: prefs.labelWidthMm ?? c.labelWidthMm,
+        labelHeightMm: prefs.labelHeightMm ?? c.labelHeightMm,
+        barcodeHeight: prefs.barcodeHeight ?? c.barcodeHeight,
+        format: prefs.format ?? c.format,
+      }));
+      if (prefs.sizePreset) {
+        setSizePreset(prefs.sizePreset);
+      }
+    };
+    applyPrefs();
+    settingsService
+      .get()
+      .then(() => applyPrefs())
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -158,6 +167,9 @@ export default function BarcodeLabelsPage() {
         format: next.format,
         receiptFontSize: getBarcodePrinterPrefs().receiptFontSize,
       });
+      void settingsService
+        .update({ print_prefs: collectCurrentStorePrintPrefs() })
+        .catch(() => {});
       return next;
     });
   };

@@ -34,6 +34,7 @@ import {
 import {
   BARCODE_FONT_OPTIONS,
   BARCODE_PAPER_OPTIONS,
+  collectCurrentStorePrintPrefs,
   getBarcodePrinterPrefs,
   PRINT_DENSITY_OPTIONS,
   setBarcodePrinterPrefs,
@@ -298,6 +299,16 @@ export default function AdminSettingsPage() {
         invoice_terms: form.invoice_terms.trim() || null,
         stamp_prefs: normalizedStamp,
         home_theme: normalizeHomeThemePrefs(homeThemeForm),
+        print_prefs: collectCurrentStorePrintPrefs({
+          receiptWidth: form.receipt_width,
+          printerName: form.printer_name,
+          autoPrint: form.auto_print,
+          paperType: form.barcode_paper,
+          printDensity: form.barcode_density,
+          fontFamily: form.barcode_font,
+          fontSize: form.barcode_font_size,
+          receiptFontSize: form.receipt_font_size,
+        }),
       });
       setActiveFinancialYearCode(form.active_financial_year);
       setLocalReceiptWidth(form.receipt_width);

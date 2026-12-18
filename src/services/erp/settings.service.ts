@@ -17,6 +17,11 @@ import {
   readLocalHomeTheme,
   writeLocalHomeTheme,
 } from "@/utils/home-theme-prefs";
+import {
+  normalizeStorePrintPrefs,
+  syncPrintPrefsFromStoreSettings,
+  type StorePrintPrefs,
+} from "@/utils/barcode-printer-prefs";
 
 const DEFAULT_SETTINGS: Omit<StoreSettings, "id" | "created_at" | "updated_at"> = {
   store_name: APP_NAME,
@@ -45,9 +50,11 @@ const DEFAULT_SETTINGS: Omit<StoreSettings, "id" | "created_at" | "updated_at"> 
     "1. GOODS ONCE SOLD WILL NOT BE ACCEPTED.\n2. CHEQUE RETURN CHARGES RS.500 WILL BE TAKEN EXTRA.\n3. ALL DISPUTES SUBJECT TO LOCAL JURISDICTION.",
   stamp_prefs: null,
   home_theme: DEFAULT_HOME_THEME,
+  print_prefs: null,
 };
 
 const OPTIONAL_MIGRATION_COLUMNS = [
+  "print_prefs",
   "stamp_prefs",
   "home_theme",
   "active_financial_year",
@@ -163,6 +170,15 @@ export const settingsService = {
       }
       // Sync local stamp prefs from DB only if no unsynced local stamp changes exist
       syncStampPrefsFromStoreSettings(merged.stamp_prefs);
+      const stampBag = merged.stamp_prefs as (Record<string, unknown> & { _print_prefs?: Partial<StorePrintPrefs> }) | null;
+      const resolvedPrintPrefs = merged.print_prefs ?? stampBag?._print_prefs ?? null;
+      if (resolvedPrintPrefs) {
+        merged.print_prefs = normalizeStorePrintPrefs({
+          receiptWidth: merged.receipt_width,
+          ...resolvedPrintPrefs,
+        });
+      }
+      syncPrintPrefsFromStoreSettings(merged.print_prefs, merged.receipt_width);
       const localHomeTheme = readLocalHomeTheme();
       if (merged.home_theme) {
         merged.home_theme = normalizeHomeThemePrefs(merged.home_theme);
@@ -214,6 +230,21 @@ export const settingsService = {
       targetId === "default"
         ? { ...DEFAULT_SETTINGS, ...updates }
         : { ...updates, updated_at: new Date().toISOString() };
+
+    if (updates.print_prefs?.receiptWidth && payload.receipt_width === undefined) {
+      payload.receipt_width = updates.print_prefs.receiptWidth;
+    }
+
+    // Preserve bridged _print_prefs inside stamp_prefs if stamp_prefs is updated alone before migration 041 is applied
+    if (updates.stamp_prefs !== undefined && !updates.print_prefs) {
+      const existingBridge = (current.stamp_prefs as (Record<string, unknown> & { _print_prefs?: unknown }) | null)?._print_prefs ?? current.print_prefs;
+      if (existingBridge && typeof updates.stamp_prefs === "object" && updates.stamp_prefs !== null) {
+        payload.stamp_prefs = {
+          ...(updates.stamp_prefs as unknown as Record<string, unknown>),
+          _print_prefs: existingBridge,
+        };
+      }
+    }
 
     const strippedColumns = new Set<string>();
     let savedRow: StoreSettings | null = null;
@@ -270,6 +301,35 @@ export const settingsService = {
       throw error;
     }
 
+    // Fallback DB persistence for print_prefs if migration 041 hasn't been applied yet:
+    // store safely inside existing JSONB stamp_prefs._print_prefs so switching browsers still retains print settings!
+    if (
+      updates.print_prefs !== undefined &&
+      strippedColumns.has("print_prefs") &&
+      !strippedColumns.has("stamp_prefs") &&
+      targetId !== "default"
+    ) {
+      try {
+        const baseStamp =
+          (savedRow?.stamp_prefs as Record<string, unknown> | null) ??
+          (current.stamp_prefs as unknown as Record<string, unknown> | null) ??
+          {};
+        const bridgedStamp = {
+          ...baseStamp,
+          _print_prefs: normalizeStorePrintPrefs(updates.print_prefs),
+        };
+        const { data: bridgedRow } = await supabase
+          .from("settings")
+          .update({ stamp_prefs: bridgedStamp, updated_at: new Date().toISOString() })
+          .eq("id", targetId)
+          .select("*")
+          .single();
+        if (bridgedRow) {
+          savedRow = bridgedRow as StoreSettings;
+        }
+      } catch {}
+    }
+
     // Reconcile localStorage overrides:
     // - Clear keys confirmed persisted in DB row
     // - Keep keys stripped due to pending DB migrations
@@ -295,6 +355,13 @@ export const settingsService = {
     if (updates.home_theme !== undefined) {
       const normalizedHome = normalizeHomeThemePrefs(updates.home_theme);
       writeLocalHomeTheme(normalizedHome);
+    }
+
+    if (updates.print_prefs !== undefined || updates.receipt_width !== undefined) {
+      syncPrintPrefsFromStoreSettings(
+        updates.print_prefs ?? current.print_prefs,
+        updates.receipt_width ?? updates.print_prefs?.receiptWidth ?? current.receipt_width
+      );
     }
 
     const merged: StoreSettings = {

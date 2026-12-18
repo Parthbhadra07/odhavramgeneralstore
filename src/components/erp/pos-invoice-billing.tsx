@@ -17,7 +17,11 @@ import {
   CheckCircle2,
   X,
   Banknote,
+  FileEdit,
+  Loader2,
+  Search,
 } from "lucide-react";
+import { EditBillModal } from "@/components/admin/edit-bill-modal";
 import { toast } from "sonner";
 import { openWhatsAppShare, posBillWhatsAppMessage } from "@/utils/whatsapp";
 import { Button } from "@/components/ui/button";
@@ -49,6 +53,7 @@ import {
   RECEIPT_WIDTH_OPTIONS,
   type ReceiptWidth,
 } from "@/utils/printer-prefs";
+import { collectCurrentStorePrintPrefs } from "@/utils/barcode-printer-prefs";
 import { lineItemInclusiveGst } from "@/utils/gst";
 
 type InvoiceRow = {
@@ -170,6 +175,16 @@ export function PosInvoiceBilling() {
   const lastScannedRowIdRef = useRef<string | null>(null);
   const qtyReturnToScanRef = useRef(false);
 
+  // Quick Edit POS Bill by Last Digits (Alt+G / Ctrl+Shift+E)
+  const [showEditLookupModal, setShowEditLookupModal] = useState(false);
+  const [editBillDigits, setEditBillDigits] = useState("");
+  const [editBillSearching, setEditBillSearching] = useState(false);
+  const [editBillMatches, setEditBillMatches] = useState<PosSale[]>([]);
+  const [editBillMatchIndex, setEditBillMatchIndex] = useState(0);
+  const [editBillError, setEditBillError] = useState("");
+  const [editTargetSaleId, setEditTargetSaleId] = useState<string | null>(null);
+  const editBillDigitsInputRef = useRef<HTMLInputElement | null>(null);
+
   const markLastScannedRow = useCallback((rowId: string | null) => {
     lastScannedRowIdRef.current = rowId;
     setLastScannedRowId(rowId);
@@ -218,6 +233,17 @@ export function PosInvoiceBilling() {
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
+      if (showEditLookupModal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowEditLookupModal(false);
+          setTimeout(() => scanInputRef.current?.focus(), 50);
+          return;
+        }
+        return;
+      }
+
       if (showCustomerPromptModal) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -265,6 +291,23 @@ export function PosInvoiceBilling() {
         qtyReturnToScanRef.current = false;
         scanInputRef.current?.focus();
         scanInputRef.current?.select();
+      }
+      if (
+        (e.altKey && (e.key === "g" || e.key === "G")) ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "e" || e.key === "E"))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEditBillDigits("");
+        setEditBillMatches([]);
+        setEditBillError("");
+        setEditBillMatchIndex(0);
+        setShowEditLookupModal(true);
+        setTimeout(() => {
+          editBillDigitsInputRef.current?.focus();
+          editBillDigitsInputRef.current?.select();
+        }, 40);
+        return;
       }
       if (e.key === "F5") {
         e.preventDefault();
@@ -341,7 +384,51 @@ export function PosInvoiceBilling() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [filledLines, checkoutStep, showCustomerPromptModal, activeRowId, rows, lastScannedRowId]);
+  }, [filledLines, checkoutStep, showCustomerPromptModal, showEditLookupModal, activeRowId, rows, lastScannedRowId]);
+
+  const openEditBillLookup = () => {
+    setEditBillDigits("");
+    setEditBillMatches([]);
+    setEditBillError("");
+    setEditBillMatchIndex(0);
+    setShowEditLookupModal(true);
+    setTimeout(() => {
+      editBillDigitsInputRef.current?.focus();
+      editBillDigitsInputRef.current?.select();
+    }, 40);
+  };
+
+  const handleLookupBillByDigits = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const digits = editBillDigits.trim();
+    if (!digits) {
+      setEditBillError("Enter last bill digit(s) to find a bill.");
+      editBillDigitsInputRef.current?.focus();
+      return;
+    }
+    setEditBillSearching(true);
+    setEditBillError("");
+    try {
+      const found = await posService.findByBillSuffix(digits);
+      if (found.length === 0) {
+        setEditBillMatches([]);
+        setEditBillError(`No completed bill ending with "${digits}" found.`);
+        setTimeout(() => editBillDigitsInputRef.current?.select(), 30);
+        return;
+      }
+      if (found.length === 1) {
+        setShowEditLookupModal(false);
+        setEditTargetSaleId(found[0].id);
+        return;
+      }
+      setEditBillMatches(found);
+      setEditBillMatchIndex(0);
+    } catch (err) {
+      setEditBillError(err instanceof Error ? err.message : "Could not search bills.");
+    } finally {
+      setEditBillSearching(false);
+    }
+  };
 
   const resetInvoice = () => {
     const fresh = newRow();
@@ -1234,12 +1321,23 @@ export function PosInvoiceBilling() {
           <div>
             <h1 className="text-base sm:text-lg font-semibold tracking-wide">Sales Invoice</h1>
             <p className="hidden sm:block text-[11px] text-slate-300">
-              F2 Scan · F5 Last Qty · +/- in Scan · F3 Details · F4 New · Alt+P/K/B Unit · F6 Hold · F8/F9 Pay
+              F2 Scan · F5 Last Qty · Alt+G Edit Bill · F3 Details · F4 New · F6 Hold · F8/F9 Pay
             </p>
           </div>
           <OfflineStatusBanner compact />
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-sm">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={openEditBillLookup}
+            className="border-sky-300/70 bg-sky-500/20 text-sky-100 hover:bg-sky-500/35 hover:text-white font-semibold text-xs gap-1"
+            title="Enter last bill digits to open & edit a past bill (Alt+G)"
+          >
+            <FileEdit className="h-3.5 w-3.5 text-sky-200" />
+            Edit Bill (Alt+G)
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -1258,6 +1356,12 @@ export function PosInvoiceBilling() {
                 const next = e.target.value as ReceiptWidth;
                 setPrintWidth(next);
                 setLocalReceiptWidth(next);
+                void settingsService
+                  .update({
+                    receipt_width: next,
+                    print_prefs: collectCurrentStorePrintPrefs({ receiptWidth: next }),
+                  })
+                  .catch(() => {});
               }}
               className="h-6 rounded border border-slate-500 bg-slate-900 px-1.5 text-xs font-semibold text-white focus:border-amber-400 focus:outline-none"
               aria-label="Thermal roll paper width"
@@ -1989,6 +2093,15 @@ export function PosInvoiceBilling() {
             <span>Grand Total</span>
             <span className="tabular-nums">{formatPrice(total)}</span>
           </div>
+          <div className="mt-1 flex justify-between text-xs font-medium text-slate-600">
+            <span>Total Items: {filledLines.length}</span>
+            <span className="tabular-nums">
+              Total Qty:{" "}
+              {Math.round(
+                filledLines.reduce((s, r) => s + Number(r.quantity || 0), 0) * 1000
+              ) / 1000}
+            </span>
+          </div>
           <label className="mt-2 flex items-center justify-between gap-2">
             <span className="text-slate-600">Received</span>
             <input
@@ -2339,6 +2452,155 @@ export function PosInvoiceBilling() {
           setLooseModalItem(null);
         }}
         onClose={() => setLooseModalItem(null)}
+      />
+
+      {/* Quick Edit POS Bill Lookup Modal (Alt+G) */}
+      {showEditLookupModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-bill-lookup-title"
+          onClick={() => setShowEditLookupModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
+                  <FileEdit className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 id="edit-bill-lookup-title" className="text-base font-bold text-slate-900">
+                    Edit POS Bill
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Enter the last digits of the bill number (e.g. 12 or 0045)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEditLookupModal(false);
+                  setTimeout(() => scanInputRef.current?.focus(), 50);
+                }}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleLookupBillByDigits} className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  ref={editBillDigitsInputRef}
+                  value={editBillDigits}
+                  onChange={(e) => {
+                    setEditBillDigits(e.target.value);
+                    setEditBillError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (editBillMatches.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setEditBillMatchIndex((i) => Math.min(editBillMatches.length - 1, i + 1));
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setEditBillMatchIndex((i) => Math.max(0, i - 1));
+                        return;
+                      }
+                      if (e.key === "Enter" && editBillMatches[editBillMatchIndex]) {
+                        e.preventDefault();
+                        const chosen = editBillMatches[editBillMatchIndex];
+                        setShowEditLookupModal(false);
+                        setEditTargetSaleId(chosen.id);
+                        return;
+                      }
+                    }
+                  }}
+                  placeholder="Last bill digits (e.g. 24)"
+                  className="h-10 w-full rounded-lg border border-slate-300 pl-9 pr-3 font-mono text-sm font-bold text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                  autoFocus
+                />
+              </div>
+              <Button type="submit" disabled={editBillSearching}>
+                {editBillSearching ? <Loader2 className="h-4 w-4 animate-spin" /> : "Find"}
+              </Button>
+            </form>
+
+            {editBillError && (
+              <p className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
+                {editBillError}
+              </p>
+            )}
+
+            {editBillMatches.length > 1 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Matching Bills ({editBillMatches.length}) — ↑/↓ &amp; Enter to edit
+                </p>
+                <div className="max-h-56 overflow-y-auto divide-y rounded-xl border border-slate-200">
+                  {editBillMatches.map((m, idx) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setShowEditLookupModal(false);
+                        setEditTargetSaleId(m.id);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
+                        idx === editBillMatchIndex
+                          ? "bg-sky-50 ring-1 ring-inset ring-sky-400"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-slate-900">{m.bill_number}</p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {new Date(m.created_at).toLocaleString("en-IN", {
+                            day: "2-digit",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}{" "}
+                          · {m.customer_name || "Walk-in Customer"}
+                        </p>
+                      </div>
+                      <div className="ml-3 text-right shrink-0">
+                        <p className="font-bold text-slate-900">{formatPrice(m.total_amount)}</p>
+                        <p className="text-[10px] uppercase text-slate-500">{m.payment_method}</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bill Editor Modal opened after selecting bill */}
+      <EditBillModal
+        saleId={editTargetSaleId}
+        open={Boolean(editTargetSaleId)}
+        onClose={() => {
+          setEditTargetSaleId(null);
+          setTimeout(() => scanInputRef.current?.focus(), 60);
+        }}
+        onUpdated={async () => {
+          if (lastSale && editTargetSaleId === lastSale.id) {
+            const refreshed = await posService.getById(editTargetSaleId);
+            if (refreshed) setLastSale(refreshed);
+          }
+          toast.success("POS bill updated successfully");
+        }}
       />
     </div>
   );

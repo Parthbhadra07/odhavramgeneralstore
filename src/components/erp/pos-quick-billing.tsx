@@ -2173,6 +2173,15 @@ export function PosQuickBilling() {
             <span>Total Payable</span>
             <span>{formatPrice(total)}</span>
           </div>
+          <div className="mt-1 flex justify-between text-xs font-medium text-gray-600">
+            <span>Total Items: {cart.length}</span>
+            <span className="tabular-nums">
+              Total Qty:{" "}
+              {Math.round(
+                cart.reduce((s, l) => s + Number(l.quantity || 0), 0) * 1000
+              ) / 1000}
+            </span>
+          </div>
         </div>
 
         <div className="sticky bottom-0 grid grid-cols-2 gap-2 bg-white pt-2 lg:static">

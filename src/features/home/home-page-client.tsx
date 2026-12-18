@@ -649,9 +649,9 @@ export function HomePageClient() {
         </div>
       </section>
 
-      {/* 3. MANDATORY LIVE AD BANNER CAROUSEL (COMBINED WITH ADMIN AD BANNER MANAGER) */}
+      {/* 3. ADMIN DEAL & AD BANNER CAROUSEL (ONLY SHOWN WHEN AN ACTIVE DEAL/BANNER EXISTS IN ADMIN PANEL) */}
       <DealsAdvertisementBanner
-        mandatory={true}
+        mandatory={false}
         festivalMotif={homeTheme.seasonalMotif}
       />
 

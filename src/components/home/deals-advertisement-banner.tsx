@@ -35,14 +35,14 @@ import type { HomeSeasonalMotif } from "@/utils/home-theme-prefs";
 import { FestivalCardCorner } from "@/components/home/festival-effects";
 
 export function DealsAdvertisementBanner({
-  mandatory = true,
+  mandatory = false,
   festivalMotif = "clean",
 }: {
   mandatory?: boolean;
   festivalMotif?: HomeSeasonalMotif;
 } = {}) {
   const [mounted, setMounted] = useState(false);
-  const [config, setConfig] = useState<DealBannerConfig>(dealBannerService.getDefaults());
+  const [config, setConfig] = useState<DealBannerConfig>({ enabled: false, banners: [] });
   const [dealProducts, setDealProducts] = useState<Product[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
@@ -87,7 +87,7 @@ export function DealsAdvertisementBanner({
     return true;
   });
 
-  // If mandatory on homepage, combine/fall back to attractive store defaults whenever admin banners are off/empty
+  // Only show banners when enabled and not expired in Admin Panel
   const activeBanners =
     config.enabled && configuredBanners.length > 0
       ? configuredBanners

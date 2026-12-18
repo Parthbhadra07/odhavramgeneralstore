@@ -46,7 +46,7 @@ export function receiptFromPosSale(sale: PosSale): ReceiptData {
     paymentMethod:
       POS_PAYMENT_LABELS[sale.payment_method as keyof typeof POS_PAYMENT_LABELS] ??
       sale.payment_method,
-    showUpiQr: true,
+    showUpiQr: String(sale.payment_method || "").trim().toLowerCase() !== "cash",
     gstIncluded: true,
     creditDue: sale.payment_method === "credit" ? Number(sale.total_amount) : undefined,
     orderStatus: sale.sale_status,

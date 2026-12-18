@@ -597,7 +597,11 @@ export default function AdminProductsPage() {
     if (!list[index]) return;
     const newState = !list[index].enabled;
     list[index] = { ...list[index], enabled: newState };
-    const updatedConfig = { ...bannerConfig, banners: list };
+    const updatedConfig = {
+      ...bannerConfig,
+      enabled: list.some((b) => b.enabled),
+      banners: list,
+    };
     setBannerConfig(updatedConfig);
     try {
       await dealBannerService.save(updatedConfig);
@@ -682,7 +686,12 @@ export default function AdminProductsPage() {
   const handleSaveBanner = async () => {
     setSavingBanner(true);
     try {
-      await dealBannerService.save(bannerConfig);
+      const normalizedConfig: DealBannerConfig = {
+        ...bannerConfig,
+        enabled: (bannerConfig.banners || []).some((b) => b.enabled),
+      };
+      setBannerConfig(normalizedConfig);
+      await dealBannerService.save(normalizedConfig);
       toast.success("Home page Deals & Advertising Banners saved successfully!");
       setShowBannerModal(false);
     } catch {

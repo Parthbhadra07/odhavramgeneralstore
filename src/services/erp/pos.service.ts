@@ -949,6 +949,43 @@ export const posService = {
     return this.list({ ...filters, limit: filters.limit ?? 200 });
   },
 
+  async findByBillSuffix(digitsOrQuery: string): Promise<PosSale[]> {
+    const cleaned = digitsOrQuery.trim();
+    if (!cleaned) return [];
+
+    const supabase = requireClient();
+    const numericOnly = /^\d+$/.test(cleaned);
+    const searchToken = numericOnly
+      ? cleaned.replace(/^0+/, "") || "0"
+      : cleaned;
+
+    const { data, error } = await supabase
+      .from("pos_sales")
+      .select("*, pos_sale_items(*)")
+      .eq("sale_status", "completed")
+      .ilike("bill_number", `%${searchToken}%`)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (error) throw error;
+
+    const rows = (data ?? []) as PosSale[];
+    const lowerQuery = cleaned.toLowerCase();
+
+    return rows.filter((sale) => {
+      const bn = (sale.bill_number || "").trim();
+      if (bn.toLowerCase() === lowerQuery || bn.toLowerCase().endsWith(lowerQuery)) {
+        return true;
+      }
+      if (numericOnly) {
+        const trailingMatch = bn.match(/(\d+)$/);
+        if (trailingMatch?.[1] && Number(trailingMatch[1]) === Number(cleaned)) {
+          return true;
+        }
+      }
+      return false;
+    });
+  },
+
   async getHistoryStats(): Promise<PosSalesHistoryStats> {
     const supabase = requireClient();
     const todayStart = new Date();

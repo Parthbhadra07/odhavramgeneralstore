@@ -448,6 +448,7 @@ export interface PosCartLine {
 
 import type { ShopStampPrefs } from "@/utils/stamp-prefs";
 import type { HomeThemePrefs } from "@/utils/home-theme-prefs";
+import type { StorePrintPrefs } from "@/utils/barcode-printer-prefs";
 
 export interface StoreSettings {
   id: string;
@@ -478,6 +479,7 @@ export interface StoreSettings {
   invoice_terms?: string | null;
   stamp_prefs?: ShopStampPrefs | null;
   home_theme?: HomeThemePrefs | null;
+  print_prefs?: StorePrintPrefs | null;
   created_at: string;
   updated_at: string;
 }

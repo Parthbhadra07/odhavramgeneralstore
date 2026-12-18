@@ -32,8 +32,15 @@ function shouldShowUpiQr(data: ReceiptData, settings: StoreSettings): boolean {
     return false;
   }
   if (data.showUpiQr === false) return false;
-  const method = data.paymentMethod.toLowerCase();
-  if (method.includes("cod") || method.includes("cash on delivery")) return false;
+  const method = (data.paymentMethod || "").trim().toLowerCase();
+  if (
+    method === "cash" ||
+    method === "cod" ||
+    method.includes("cash on delivery") ||
+    (method.startsWith("cash") && !method.includes("upi") && !method.includes("online") && !method.includes("credit"))
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -85,6 +92,10 @@ export function ReceiptPrint({
   const watermarkLogo = resolveWatermarkLogoUrl(settings.store_logo_url);
   const storeUpper = (settings.store_name || "ODHAVRAM GENERAL STORE").toUpperCase();
   const showThermalStamp = getStampPrefs().includeOnThermal;
+  const totalItemsCount = data.items.length;
+  const totalQtyCount =
+    Math.round(data.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0) * 1000) /
+    1000;
 
   return (
     <div
@@ -334,6 +345,18 @@ export function ReceiptPrint({
       >
         <span>GRAND TOTAL</span>
         <span>{formatThermalPrice(data.grandTotal)}</span>
+      </div>
+
+      <div
+        className="receipt-row"
+        style={{
+          padding: "2px 0 4px",
+          fontSize: "0.88em",
+          fontWeight: 600,
+        }}
+      >
+        <span>Total Items: {totalItemsCount}</span>
+        <span>Total Qty: {totalQtyCount}</span>
       </div>
 
       {data.discount !== undefined && data.discount > 0 && (

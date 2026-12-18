@@ -29,6 +29,7 @@ import {
 import {
   BARCODE_FONT_OPTIONS,
   BARCODE_PAPER_OPTIONS,
+  collectCurrentStorePrintPrefs,
   getBarcodePrinterPrefs,
   PRINT_DENSITY_OPTIONS,
   setBarcodePrinterPrefs,
@@ -64,14 +65,15 @@ export function AdminPrinterSettings({
 
   const loadPrefs = useCallback(async () => {
     try {
+      settingsService.clearCache();
       const settings = await settingsService.get();
       const barcode = getBarcodePrinterPrefs();
       setWidth(resolveReceiptWidth(settings.receipt_width));
-      setAutoPrint(getAutoPrintPreference());
-      setPrinterNameState(getPrinterName());
-      setPaperType(barcode.paperType);
-      setDensity(barcode.printDensity);
-      setFont(barcode.fontFamily);
+      setAutoPrint(settings.print_prefs?.autoPrint ?? getAutoPrintPreference());
+      setPrinterNameState(settings.print_prefs?.printerName ?? getPrinterName());
+      setPaperType(settings.print_prefs?.paperType ?? barcode.paperType);
+      setDensity(settings.print_prefs?.printDensity ?? barcode.printDensity);
+      setFont(settings.print_prefs?.fontFamily ?? barcode.fontFamily);
     } catch {
       // ignore
     }
@@ -137,7 +139,10 @@ export function AdminPrinterSettings({
     setLocalReceiptWidth(next);
     setSaving(true);
     try {
-      await settingsService.update({ receipt_width: next });
+      await settingsService.update({
+        receipt_width: next,
+        print_prefs: collectCurrentStorePrintPrefs({ receiptWidth: next }),
+      });
       settingsService.clearCache();
       toast.success(`Receipt width set to ${next}`);
     } catch {
@@ -156,12 +161,25 @@ export function AdminPrinterSettings({
     if (patch.printDensity) setDensity(patch.printDensity);
     if (patch.fontFamily) setFont(patch.fontFamily);
     setBarcodePrinterPrefs(patch);
+    const nextPrefs = collectCurrentStorePrintPrefs({
+      receiptWidth: width,
+      autoPrint,
+      printerName,
+      ...patch,
+    });
+    void settingsService.update({ print_prefs: nextPrefs }).catch(() => {});
     toast.success("Print settings updated");
   };
 
   const handleAutoPrintChange = (enabled: boolean) => {
     setAutoPrint(enabled);
     setAutoPrintPreference(enabled);
+    const nextPrefs = collectCurrentStorePrintPrefs({
+      receiptWidth: width,
+      autoPrint: enabled,
+      printerName,
+    });
+    void settingsService.update({ print_prefs: nextPrefs }).catch(() => {});
     toast.success(
       enabled ? "Pay & Print will auto-print" : "Pay only — no auto-print"
     );
@@ -170,11 +188,23 @@ export function AdminPrinterSettings({
   const handleSelectPrinter = (name: string) => {
     setPrinterNameState(name);
     setPrinterName(name);
+    const nextPrefs = collectCurrentStorePrintPrefs({
+      receiptWidth: width,
+      autoPrint,
+      printerName: name,
+    });
+    void settingsService.update({ print_prefs: nextPrefs }).catch(() => {});
     toast.success(`Selected printer: ${name || "System Default"}`);
   };
 
   const handlePrinterNameBlur = () => {
     setPrinterName(printerName);
+    const nextPrefs = collectCurrentStorePrintPrefs({
+      receiptWidth: width,
+      autoPrint,
+      printerName,
+    });
+    void settingsService.update({ print_prefs: nextPrefs }).catch(() => {});
   };
 
   const testPrint = () => {
