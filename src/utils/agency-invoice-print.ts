@@ -559,8 +559,8 @@ export function generateAgencyInvoiceHtml(
     <title>Tax Invoice - ${billNumber}</title>
     <style>
       @page {
-        size: ${isHalfPage ? "210mm 148.5mm" : "A4 portrait"};
-        margin: ${isHalfPage ? "3mm 4mm 3mm 4mm" : "6mm 8mm 6mm 8mm"};
+        size: A4 portrait;
+        margin: ${isHalfPage ? "4mm 6mm 4mm 6mm" : "6mm 8mm 6mm 8mm"};
       }
       * {
         box-sizing: border-box;
@@ -579,7 +579,7 @@ export function generateAgencyInvoiceHtml(
       }
       .page-container {
         width: 100%;
-        ${isHalfPage ? "height: 142.5mm; max-height: 142.5mm;" : "min-height: 284mm; max-height: 284mm;"}
+        ${isHalfPage ? "height: 138mm; max-height: 138mm;" : "min-height: 284mm; max-height: 284mm;"}
         display: flex;
         flex-direction: column;
         justify-content: space-between;
@@ -588,6 +588,36 @@ export function generateAgencyInvoiceHtml(
         page-break-after: avoid !important;
         page-break-inside: avoid !important;
         break-inside: avoid !important;
+      }
+      .a4-sheet-pair {
+        width: 100%;
+        height: 286mm;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-start;
+        box-sizing: border-box;
+        page-break-after: always;
+        break-after: page;
+      }
+      .a4-sheet-pair:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
+      .cut-divider {
+        width: 100%;
+        margin: 3mm 0;
+        border-top: 1px dashed #64748b;
+        text-align: center;
+        font-size: 8px;
+        color: #475569;
+        line-height: 1;
+        height: 4mm;
+      }
+      .cut-divider span {
+        background: #fff;
+        padding: 0 6px;
+        position: relative;
+        top: -5px;
       }
       .page-border {
         position: relative;
@@ -1072,16 +1102,10 @@ export function generateAgencyInvoiceHtml(
   return html;
 }
 
-/**
- * Prints a B2B Agency / FMCG Wholesale GST Tax Invoice exactly formatted
- * like the standard Agency / Wholesale accounting bill invoice (photo format).
- */
-export async function printAgencyGstInvoice(
+async function hydrateAgencyInvoiceOptions(
   sale: PosSale,
   options?: AgencyInvoicePrintOptions
-): Promise<boolean> {
-  if (typeof window === "undefined") return false;
-
+): Promise<AgencyInvoicePrintOptions> {
   const effectiveOptions: AgencyInvoicePrintOptions = { ...(options || {}) };
   if (
     effectiveOptions.partyPreviousBalance === undefined &&
@@ -1112,7 +1136,6 @@ export async function printAgencyGstInvoice(
     }
   }
 
-  // Auto-fetch pending bills if not explicitly supplied
   if (
     effectiveOptions.pendingBills === undefined &&
     effectiveOptions.includePendingBills !== false &&
@@ -1131,13 +1154,14 @@ export async function printAgencyGstInvoice(
     }
   }
 
-  const html = generateAgencyInvoiceHtml(sale, effectiveOptions);
+  return effectiveOptions;
+}
 
+function triggerHtmlPrint(html: string, title: string): boolean {
   if (isMobileDevice()) {
-    return executeMobilePrint(html, "", `Agency-Invoice-${sale.bill_number}`);
+    return executeMobilePrint(html, "", title) as unknown as boolean;
   }
 
-  // Mount hidden iframe and print
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
   iframe.style.cssText =
@@ -1178,4 +1202,73 @@ export async function printAgencyGstInvoice(
   }
 
   return true;
+}
+
+/**
+ * Prints a B2B Agency / FMCG Wholesale GST Tax Invoice in A4 Portrait (Full or Half-A4).
+ */
+export async function printAgencyGstInvoice(
+  sale: PosSale,
+  options?: AgencyInvoicePrintOptions
+): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const effectiveOptions = await hydrateAgencyInvoiceOptions(sale, options);
+  const html = generateAgencyInvoiceHtml(sale, effectiveOptions);
+  if (isMobileDevice()) {
+    return executeMobilePrint(html, "", `Agency-Invoice-${sale.bill_number}`);
+  }
+  return triggerHtmlPrint(html, `Agency-Invoice-${sale.bill_number}`);
+}
+
+/**
+ * Prints multiple GST Tax Invoices packed 2 per A4 Portrait page (top half + dashed cut line + bottom half).
+ */
+export async function printAgencyGstInvoicesTwoPerA4(
+  sales: PosSale[],
+  options?: AgencyInvoicePrintOptions
+): Promise<boolean> {
+  if (typeof window === "undefined" || sales.length === 0) return false;
+
+  const docs = await Promise.all(
+    sales.map(async (sale) => {
+      const effectiveOptions = await hydrateAgencyInvoiceOptions(sale, {
+        ...options,
+        printLayout: "half",
+      });
+      return generateAgencyInvoiceHtml(sale, effectiveOptions);
+    })
+  );
+
+  // Use head/style from first invoice and pair all .page-container bodies 2 per A4 sheet
+  const firstHtml = docs[0];
+  const headMatch = firstHtml.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
+  const headInner = headMatch ? headMatch[1] : "";
+
+  const containers = docs.map((docHtml) => {
+    const bodyMatch = docHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    return bodyMatch ? bodyMatch[1] : "";
+  });
+
+  const pairedHtml: string[] = [];
+  for (let i = 0; i < containers.length; i += 2) {
+    const top = containers[i] || "";
+    const bottom = containers[i + 1] || "";
+    pairedHtml.push(
+      `<div class="a4-sheet-pair">
+        ${top}
+        ${bottom ? `<div class="cut-divider"><span>✂ Cut Here (Half A4)</span></div>${bottom}` : ""}
+      </div>`
+    );
+  }
+
+  const combinedHtml = `<!DOCTYPE html>
+<html>
+  <head>${headInner}</head>
+  <body>${pairedHtml.join("\n")}</body>
+</html>`;
+
+  if (isMobileDevice()) {
+    return executeMobilePrint(combinedHtml, "", `Tax-Invoices-2PerA4-${sales.length}`);
+  }
+  return triggerHtmlPrint(combinedHtml, `Tax-Invoices-2PerA4-${sales.length}`);
 }

@@ -113,6 +113,80 @@ export const salesReturnService = {
       .insert(itemRows);
     if (itemsErr) throw itemsErr;
 
+    // Guarantee returned stock reflects immediately even if the DB insert trigger is absent/disabled
+    try {
+      const { data: loggedMovements } = await supabase
+        .from("stock_movements")
+        .select("product_id")
+        .eq("reference_type", "sales_return")
+        .eq("reference_id", returnId);
+
+      const loggedCountByProduct = new Map<string, number>();
+      for (const m of loggedMovements ?? []) {
+        const pid = (m as { product_id?: string }).product_id;
+        if (pid) loggedCountByProduct.set(pid, (loggedCountByProduct.get(pid) ?? 0) + 1);
+      }
+
+      for (const item of params.items) {
+        const existingCount = loggedCountByProduct.get(item.productId) ?? 0;
+        if (existingCount > 0) {
+          loggedCountByProduct.set(item.productId, existingCount - 1);
+          continue;
+        }
+
+        const { error: rpcErr } = await supabase.rpc("apply_stock_movement", {
+          p_product_id: item.productId,
+          p_quantity: item.quantity,
+          p_movement_type: "sales_return",
+          p_reference_type: "sales_return",
+          p_reference_id: returnId,
+          p_notes: `Sales return #${returnNumber} — stock restored`,
+        });
+
+        if (rpcErr) {
+          const { data: prod } = await supabase
+            .from("products")
+            .select("stock")
+            .eq("id", item.productId)
+            .single();
+          if (prod) {
+            const before = Number((prod as { stock?: number }).stock ?? 0);
+            const after = Math.round((before + Number(item.quantity)) * 1000) / 1000;
+            await supabase
+              .from("products")
+              .update({ stock: after })
+              .eq("id", item.productId);
+            await supabase.from("stock_movements").insert({
+              product_id: item.productId,
+              movement_type: "adjustment",
+              quantity: Number(item.quantity),
+              stock_before: before,
+              stock_after: after,
+              reference_type: "sales_return",
+              reference_id: returnId,
+              notes: `Sales return #${returnNumber} — stock restored`,
+              created_by: user?.id ?? null,
+            });
+          }
+        }
+
+        if (item.lotId) {
+          try {
+            await supabase.rpc("apply_lot_stock_movement", {
+              p_lot_id: item.lotId,
+              p_quantity: item.quantity,
+              p_movement_type: "sales_return",
+              p_reference_type: "sales_return",
+              p_reference_id: returnId,
+              p_notes: `Sales return #${returnNumber} — lot restored`,
+            });
+          } catch {}
+        }
+      }
+    } catch (stockSyncErr) {
+      console.warn("Could not verify/sync sales return stock:", stockSyncErr);
+    }
+
     if (params.returnType === "refund" || params.createRefund) {
       await supabase.from("refunds").insert({
         sales_return_id: returnId,
@@ -285,5 +359,105 @@ export const salesReturnService = {
       .order("created_at", { ascending: false });
     if (error) throw error;
     return (data ?? []) as SalesReturn[];
+  },
+
+  async delete(id: string): Promise<void> {
+    const supabase = requireClient();
+    const ret = await this.getById(id);
+    if (!ret) return;
+
+    // 1. Reverse restored stock back out of store inventory
+    for (const item of ret.sales_return_items ?? []) {
+      const qty = Number(item.quantity || 0);
+      if (qty <= 0) continue;
+      try {
+        const { error: rpcErr } = await supabase.rpc("apply_stock_movement", {
+          p_product_id: item.product_id,
+          p_quantity: -qty,
+          p_movement_type: "adjustment",
+          p_reference_type: "sales_return_cancelled",
+          p_reference_id: id,
+          p_notes: `Sales return ${ret.return_number} deleted — stock reversed`,
+        });
+
+        if (rpcErr) {
+          const { data: prod } = await supabase
+            .from("products")
+            .select("stock")
+            .eq("id", item.product_id)
+            .single();
+          if (prod) {
+            const before = Number((prod as { stock?: number }).stock ?? 0);
+            const after = Math.max(0, Math.round((before - qty) * 1000) / 1000);
+            await supabase
+              .from("products")
+              .update({ stock: after })
+              .eq("id", item.product_id);
+          }
+        }
+
+        if (item.lot_id) {
+          await supabase.rpc("apply_lot_stock_movement", {
+            p_lot_id: item.lot_id,
+            p_quantity: -qty,
+            p_movement_type: "adjustment",
+            p_reference_type: "sales_return_cancelled",
+            p_reference_id: id,
+            p_notes: `Sales return ${ret.return_number} deleted — lot stock reversed`,
+          });
+        }
+      } catch {}
+    }
+
+    // 2. Clean up customer_credit entry created for this sales return & re-sync balance
+    let customerIdToSync = ret.customer_id ?? null;
+    if (!customerIdToSync && ret.pos_sale_id) {
+      try {
+        const { data: saleRow } = await supabase
+          .from("pos_sales")
+          .select("customer_id")
+          .eq("id", ret.pos_sale_id)
+          .maybeSingle();
+        if (saleRow?.customer_id) customerIdToSync = saleRow.customer_id;
+      } catch {}
+    }
+    try {
+      await supabase
+        .from("customer_credit")
+        .delete()
+        .eq("reference_type", "sales_return")
+        .eq("reference_id", id);
+      if (customerIdToSync) {
+        const { creditService } = await import("./credit.service");
+        await creditService.syncCustomerBalance(customerIdToSync);
+      }
+    } catch {}
+
+    // 3. Remove linked refund entries created for this sales return
+    try {
+      await supabase.from("refunds").delete().eq("sales_return_id", id);
+    } catch {}
+
+    // 4. Delete the sales return (cascades sales_return_items)
+    const { error } = await supabase.from("sales_returns").delete().eq("id", id);
+    if (error) throw error;
+
+    // 5. If original POS bill has no other sales returns left, restore its status to completed
+    if (ret.pos_sale_id) {
+      try {
+        const { data: remaining } = await supabase
+          .from("sales_returns")
+          .select("id")
+          .eq("pos_sale_id", ret.pos_sale_id)
+          .limit(1);
+        if (!remaining || remaining.length === 0) {
+          await supabase
+            .from("pos_sales")
+            .update({ sale_status: "completed" })
+            .eq("id", ret.pos_sale_id)
+            .eq("sale_status", "returned");
+        }
+      } catch {}
+    }
   },
 };

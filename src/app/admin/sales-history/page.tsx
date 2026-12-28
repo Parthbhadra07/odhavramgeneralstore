@@ -37,7 +37,10 @@ import { POS_PAYMENT_METHODS, POS_PAYMENT_LABELS } from "@/lib/erp/constants";
 import { openWhatsAppShare, invoiceShareMessage } from "@/utils/whatsapp";
 import { downloadCsv } from "@/utils/export";
 import { printSystematicDocument } from "@/utils/document-print";
-import { printAgencyGstInvoice } from "@/utils/agency-invoice-print";
+import {
+  printAgencyGstInvoice,
+  printAgencyGstInvoicesTwoPerA4,
+} from "@/utils/agency-invoice-print";
 import {
   getActiveFinancialYearCode,
   getFYDateRange,
@@ -77,6 +80,20 @@ export default function SalesHistoryPage() {
   const [showClearAllModal, setShowClearAllModal] = useState(false);
   const [clearConfirmationText, setClearConfirmationText] = useState("");
   const [clearingAll, setClearingAll] = useState(false);
+  const [taxPrintLayout, setTaxPrintLayout] = useState<"auto" | "half" | "full">(() => {
+    if (typeof window === "undefined") return "auto";
+    const saved = window.localStorage.getItem("ogs_tax_invoice_layout");
+    return saved === "half" || saved === "full" || saved === "auto" ? saved : "auto";
+  });
+  const [selectedSaleIds, setSelectedSaleIds] = useState<string[]>([]);
+  const [printingBatch, setPrintingBatch] = useState(false);
+
+  const changeTaxPrintLayout = (next: "auto" | "half" | "full") => {
+    setTaxPrintLayout(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("ogs_tax_invoice_layout", next);
+    }
+  };
 
   const buildQuery = useCallback((): PosSaleFilters => {
     const q: PosSaleFilters = { ...filters, limit: 200 };
@@ -195,18 +212,43 @@ export default function SalesHistoryPage() {
   const handlePrintTaxInvoice = async (sale: PosSale) => {
     try {
       if (sale.pos_sale_items && sale.pos_sale_items.length > 0) {
-        printAgencyGstInvoice(sale, { settings });
+        await printAgencyGstInvoice(sale, { settings, printLayout: taxPrintLayout });
       } else {
         const full = await posService.getById(sale.id);
         if (full) {
-          printAgencyGstInvoice(full, { settings });
+          await printAgencyGstInvoice(full, { settings, printLayout: taxPrintLayout });
         } else {
           toast.error("Could not load sale items for printing");
         }
       }
-    } catch (e) {
+    } catch {
       toast.error("Failed to print tax invoice");
     }
+  };
+
+  const handlePrintSelectedTwoPerA4 = async () => {
+    if (selectedSaleIds.length === 0) return;
+    setPrintingBatch(true);
+    try {
+      const selectedSales = sales.filter((s) => selectedSaleIds.includes(s.id));
+      const hydrated = await Promise.all(
+        selectedSales.map(async (s) => {
+          if (s.pos_sale_items && s.pos_sale_items.length > 0) return s;
+          return (await posService.getById(s.id)) ?? s;
+        })
+      );
+      await printAgencyGstInvoicesTwoPerA4(hydrated, { settings });
+    } catch {
+      toast.error("Failed to print selected tax invoices");
+    } finally {
+      setPrintingBatch(false);
+    }
+  };
+
+  const toggleSelectSale = (id: string) => {
+    setSelectedSaleIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
   };
 
   const printSalesRegister = () => {
@@ -373,6 +415,62 @@ export default function SalesHistoryPage() {
         </div>
       </div>
 
+      {/* Tax Invoice Paper Size Selector & 2-per-A4 Batch Print */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-slate-700 flex items-center gap-1.5">
+            <FileText className="h-3.5 w-3.5 text-emerald-700" />
+            Tax Invoice Page Size (A4 Portrait):
+          </span>
+          <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+            {(
+              [
+                { id: "full", label: "Full A4 Page" },
+                { id: "half", label: "Half A4 (2/sheet size)" },
+                { id: "auto", label: "Auto" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => changeTaxPrintLayout(opt.id)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                  taxPrintLayout === opt.id
+                    ? "bg-emerald-700 text-white shadow-2xs"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <span className="hidden sm:inline text-[11px] text-slate-500">
+            Select 2+ bills below to print 2 bills on 1 A4 sheet
+          </span>
+        </div>
+
+        {selectedSaleIds.length > 0 && (
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              onClick={() => void handlePrintSelectedTwoPerA4()}
+              loading={printingBatch}
+              className="h-7 gap-1 bg-emerald-700 hover:bg-emerald-800 text-xs font-bold cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print {selectedSaleIds.length} Selected (2 Bills / A4 Page)
+            </Button>
+            <button
+              type="button"
+              onClick={() => setSelectedSaleIds([])}
+              className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
       {showFilters && (
         <div className="admin-card mb-4 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
           <FormField label="Financial Year Preset">
@@ -481,6 +579,20 @@ export default function SalesHistoryPage() {
         keyExtractor={(s) => s.id}
         emptyMessage="No bills found. Try adjusting filters."
         columns={[
+          {
+            key: "select",
+            header: "Pick",
+            className: "w-10 text-center",
+            cell: (s) => (
+              <input
+                type="checkbox"
+                checked={selectedSaleIds.includes(s.id)}
+                onChange={() => toggleSelectSale(s.id)}
+                aria-label={`Select bill ${s.bill_number}`}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+              />
+            ),
+          },
           {
             key: "bill",
             header: "Bill #",

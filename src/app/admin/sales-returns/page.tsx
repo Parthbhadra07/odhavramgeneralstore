@@ -53,6 +53,7 @@ interface SalesReturnGridRow {
   id: string;
   productId: string;
   productName: string;
+  lotId?: string;
   barcode: string;
   quantity: number;
   rate: number;
@@ -192,6 +193,7 @@ export default function SalesReturnsPage() {
     item: {
       productId: string;
       productName: string;
+      lotId?: string | null;
       barcode?: string | null;
       quantity?: number;
       rate: number;
@@ -220,6 +222,7 @@ export default function SalesReturnsPage() {
       const patch: Partial<SalesReturnGridRow> = {
         productId: item.productId,
         productName: item.productName,
+        lotId: item.lotId ?? undefined,
         barcode: item.barcode ?? "",
         quantity: qty,
         rate,
@@ -293,12 +296,13 @@ export default function SalesReturnsPage() {
         items: filled.map((r) => ({
           productId: r.productId,
           productName: r.productName,
+          lotId: r.lotId || undefined,
           barcode: r.barcode || undefined,
           quantity: r.quantity,
           rate: r.rate,
         })),
       });
-      toast.success(`Sales return saved (${filled.length} items) — stock restored`);
+      toast.success(`Sales return saved (${filled.length} items) — stock updated`);
       setShowForm(false);
       setForm(emptyForm);
       setGridRows([newSalesReturnRow()]);
@@ -307,6 +311,25 @@ export default function SalesReturnsPage() {
       toast.error(err instanceof Error ? err.message : "Failed");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDelete = async (ret: SalesReturn) => {
+    if (
+      !confirm(
+        `Delete sales return ${ret.return_number}?\n\nRestored stock (${formatPrice(
+          ret.total_amount
+        )}) and any linked customer credit/refund will be reversed.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await salesReturnService.delete(ret.id);
+      toast.success(`Sales return ${ret.return_number} deleted — stock adjusted`);
+      load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete sales return");
     }
   };
 
@@ -723,9 +746,15 @@ export default function SalesReturnsPage() {
                                 idx === topSearchIdx ? "bg-amber-50" : "hover:bg-slate-50"
                               }`}
                             >
-                              <span className="font-semibold text-slate-900 text-sm truncate pr-2">
-                                {p.name}
-                              </span>
+                              <div className="min-w-0 pr-2">
+                                <p className="font-semibold text-slate-900 text-sm truncate">
+                                  {p.name}
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Stock: {p.stock} {p.unit || "pcs"}
+                                  {p.barcode ? ` · #${p.barcode}` : ""}
+                                </p>
+                              </div>
                               <span className="shrink-0 font-mono font-bold text-[#1a365d]">
                                 {formatPrice(p.selling_price ?? p.price ?? 0)}
                               </span>
@@ -775,6 +804,7 @@ export default function SalesReturnsPage() {
                       addItemToReturnGrid({
                         productId: it.product_id,
                         productName: it.product_name,
+                        lotId: (it as { lot_id?: string | null }).lot_id ?? undefined,
                         barcode: it.barcode,
                         quantity: 1,
                         rate: Number(it.rate ?? 0),
@@ -1034,7 +1064,12 @@ export default function SalesReturnsPage() {
                       i === rowSuggestState.index ? "bg-amber-50" : "hover:bg-slate-50"
                     }`}
                   >
-                    <span className="font-semibold text-slate-900 truncate pr-2">{p.name}</span>
+                    <div className="min-w-0 pr-2">
+                      <p className="font-semibold text-slate-900 truncate">{p.name}</p>
+                      <p className="text-[11px] text-slate-500">
+                        Stock: {p.stock} {p.unit || "pcs"}
+                      </p>
+                    </div>
                     <span className="shrink-0 font-mono font-bold text-[#1a365d]">
                       {formatPrice(p.selling_price ?? p.price ?? 0)}
                     </span>
@@ -1128,6 +1163,12 @@ export default function SalesReturnsPage() {
                         label="Print Credit Note"
                         icon={Printer}
                         onClick={() => printSalesReturn(r)}
+                      />
+                      <ActionButton
+                        label="Delete return"
+                        icon={Trash2}
+                        onClick={() => void handleDelete(r)}
+                        variant="danger"
                       />
                     </div>
                   </td>

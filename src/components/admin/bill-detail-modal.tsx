@@ -32,6 +32,18 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
   const [showEditModal, setShowEditModal] = useState(false);
   const [restoreStockOnDelete, setRestoreStockOnDelete] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [taxPrintLayout, setTaxPrintLayout] = useState<"auto" | "half" | "full">(() => {
+    if (typeof window === "undefined") return "auto";
+    const saved = window.localStorage.getItem("ogs_tax_invoice_layout");
+    return saved === "half" || saved === "full" || saved === "auto" ? saved : "auto";
+  });
+
+  const updateTaxPrintLayout = (next: "auto" | "half" | "full") => {
+    setTaxPrintLayout(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("ogs_tax_invoice_layout", next);
+    }
+  };
 
   useEffect(() => {
     if (!saleId) {
@@ -218,11 +230,38 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-emerald-300 bg-white p-0.5">
+                {(
+                  [
+                    { id: "full", label: "Full A4" },
+                    { id: "half", label: "Half A4" },
+                    { id: "auto", label: "Auto" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateTaxPrintLayout(opt.id)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
+                      taxPrintLayout === opt.id
+                        ? "bg-emerald-700 text-white"
+                        : "text-slate-600 hover:bg-emerald-50"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <Button
                 size="sm"
                 variant="outline"
                 className="border-emerald-500 bg-white font-bold text-emerald-800 hover:bg-emerald-100 shadow-sm"
-                onClick={() => printAgencyGstInvoice(sale, { settings })}
+                onClick={() =>
+                  void printAgencyGstInvoice(sale, {
+                    settings,
+                    printLayout: taxPrintLayout,
+                  })
+                }
               >
                 <Printer className="mr-1.5 h-4 w-4 text-emerald-600" />
                 Print Tax Invoice
@@ -314,7 +353,12 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
                 size="sm"
                 variant="outline"
                 className="border-emerald-300 text-emerald-700 hover:bg-emerald-50 font-semibold"
-                onClick={() => printAgencyGstInvoice(sale, { settings })}
+                onClick={() =>
+                  void printAgencyGstInvoice(sale, {
+                    settings,
+                    printLayout: taxPrintLayout,
+                  })
+                }
               >
                 <Printer className="mr-1 h-4 w-4 text-emerald-600" />
                 Print Tax Invoice
