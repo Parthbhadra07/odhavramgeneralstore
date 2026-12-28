@@ -1,14 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Pencil, Plus, Printer } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Pencil, Plus, Printer, RotateCcw, Search, Trash2, X, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 import {
   salesReturnService,
   posService,
   customerService,
+  inventoryService,
 } from "@/services/erp";
-import type { SalesReturn, Customer, PosSale, SalesReturnReason, SalesReturnType } from "@/types/erp";
+import type {
+  SalesReturn,
+  Customer,
+  ErpProduct,
+  PosSale,
+  SalesReturnReason,
+  SalesReturnType,
+} from "@/types/erp";
 import {
   SALES_RETURN_REASONS,
   SALES_RETURN_REASON_LABELS,
@@ -41,21 +49,98 @@ const emptyForm = {
   refundMethod: "cash" as const,
 };
 
+interface SalesReturnGridRow {
+  id: string;
+  productId: string;
+  productName: string;
+  barcode: string;
+  quantity: number;
+  rate: number;
+  lineTotal: number;
+  lastEdited: "rate" | "total";
+}
+
+function newSalesReturnRow(): SalesReturnGridRow {
+  return {
+    id: `sret-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    productId: "",
+    productName: "",
+    barcode: "",
+    quantity: 1,
+    rate: 0,
+    lineTotal: 0,
+    lastEdited: "rate",
+  };
+}
+
+function recalcSalesReturnRow(
+  row: SalesReturnGridRow,
+  changes: Partial<SalesReturnGridRow>
+): SalesReturnGridRow {
+  const updated = { ...row, ...changes };
+  const qty = updated.quantity > 0 ? updated.quantity : 1;
+  if (
+    changes.lineTotal !== undefined ||
+    (changes.quantity !== undefined && updated.lastEdited === "total")
+  ) {
+    const rate = Math.round(((updated.lineTotal || 0) / qty) * 100) / 100;
+    return {
+      ...updated,
+      rate,
+      lastEdited: changes.lineTotal !== undefined ? "total" : updated.lastEdited,
+    };
+  }
+  if (
+    changes.rate !== undefined ||
+    (changes.quantity !== undefined && updated.lastEdited === "rate")
+  ) {
+    const lineTotal = Math.round((updated.rate || 0) * qty * 100) / 100;
+    return {
+      ...updated,
+      lineTotal,
+      lastEdited: changes.rate !== undefined ? "rate" : updated.lastEdited,
+    };
+  }
+  return updated;
+}
+
+function srCellClass(extra = "") {
+  return `h-8 w-full border-0 bg-transparent px-2 text-xs sm:text-sm outline-none focus:bg-amber-50 ${extra}`;
+}
+
 export default function SalesReturnsPage() {
   const [returns, setReturns] = useState<SalesReturn[]>([]);
   const [posSales, setPosSales] = useState<PosSale[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [products, setProducts] = useState<ErpProduct[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyForm);
+  const [gridRows, setGridRows] = useState<SalesReturnGridRow[]>([newSalesReturnRow()]);
+  const [activeRowId, setActiveRowId] = useState<string | null>(null);
+  const [topSearch, setTopSearch] = useState("");
+  const [topSearchIdx, setTopSearchIdx] = useState(0);
+  const [showTopSuggest, setShowTopSuggest] = useState(false);
+  const [rowSuggestState, setRowSuggestState] = useState<{
+    rowId: string;
+    query: string;
+    index: number;
+    rect: { top: number; left: number; width: number };
+  } | null>(null);
+
   const [editReturn, setEditReturn] = useState<SalesReturn | null>(null);
   const [editForm, setEditForm] = useState(emptyForm);
   const [editItemId, setEditItemId] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const topSearchInputRef = useRef<HTMLInputElement>(null);
+  const topSearchBoxRef = useRef<HTMLDivElement>(null);
+  const rowInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
   const load = () => {
     salesReturnService.list().then(setReturns);
     posService.list({ limit: 50 }).then(setPosSales);
     customerService.list().then(setCustomers);
+    inventoryService.listProducts().then(setProducts);
   };
 
   useEffect(() => {
@@ -65,38 +150,158 @@ export default function SalesReturnsPage() {
   const selectedPos = posSales.find((s) => s.id === form.posSaleId);
   const posItems = selectedPos?.pos_sale_items ?? [];
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!form.productId || !form.quantity) {
-      toast.error("Select product and quantity");
+  const matchProducts = (raw: string) => {
+    const clean = raw.trim().toLowerCase();
+    if (!clean) return [];
+    const tokens = clean.split(/\s+/).filter(Boolean);
+    const exact = products.filter(
+      (p) => p.barcode?.toLowerCase() === clean || p.sku?.toLowerCase() === clean
+    );
+    const rest = products.filter((p) => {
+      if (exact.some((e) => e.id === p.id)) return false;
+      const hay = `${p.name} ${p.brand || ""} ${p.barcode || ""} ${p.sku || ""}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+    return [...exact, ...rest].slice(0, 12);
+  };
+
+  const topMatches = matchProducts(topSearch);
+  const rowMatches = rowSuggestState ? matchProducts(rowSuggestState.query) : [];
+
+  useEffect(() => {
+    if (!showTopSuggest) return;
+    const onDown = (e: MouseEvent) => {
+      if (topSearchBoxRef.current && !topSearchBoxRef.current.contains(e.target as Node)) {
+        setShowTopSuggest(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showTopSuggest]);
+
+  const focusSrCell = (id: string) => {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(id) as HTMLInputElement | null;
+      if (!el) return;
+      el.focus();
+      el.select();
+    });
+  };
+
+  const addItemToReturnGrid = (
+    item: {
+      productId: string;
+      productName: string;
+      barcode?: string | null;
+      quantity?: number;
+      rate: number;
+    },
+    options?: { targetRowId?: string }
+  ) => {
+    const qty = item.quantity && item.quantity > 0 ? item.quantity : 1;
+    const rate = Number(item.rate || 0);
+    let affectedId = options?.targetRowId || "";
+
+    setGridRows((prev) => {
+      if (!options?.targetRowId) {
+        const existing = prev.find((r) => r.productId === item.productId);
+        if (existing) {
+          affectedId = existing.id;
+          return prev.map((r) =>
+            r.id === existing.id
+              ? recalcSalesReturnRow(r, { quantity: (r.quantity || 0) + qty })
+              : r
+          );
+        }
+      }
+
+      const emptyTarget =
+        options?.targetRowId || prev.find((r) => !r.productId)?.id || "";
+      const patch: Partial<SalesReturnGridRow> = {
+        productId: item.productId,
+        productName: item.productName,
+        barcode: item.barcode ?? "",
+        quantity: qty,
+        rate,
+        lineTotal: Math.round(rate * qty * 100) / 100,
+        lastEdited: "rate",
+      };
+
+      let next: SalesReturnGridRow[];
+      if (emptyTarget && prev.some((r) => r.id === emptyTarget)) {
+        affectedId = emptyTarget;
+        next = prev.map((r) => (r.id === emptyTarget ? { ...r, ...patch } : r));
+      } else {
+        const created = { ...newSalesReturnRow(), ...patch };
+        affectedId = created.id;
+        next = [...prev, created];
+      }
+      if (next.every((r) => Boolean(r.productId))) {
+        next = [...next, newSalesReturnRow()];
+      }
+      return next;
+    });
+
+    setActiveRowId(affectedId);
+    setRowSuggestState(null);
+    setShowTopSuggest(false);
+    setTopSearch("");
+    queueMicrotask(() => {
+      if (affectedId) focusSrCell(`sr-qty-${affectedId}`);
+    });
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const filled = gridRows.filter((r) => Boolean(r.productId));
+    if (filled.length === 0) {
+      toast.error("Add at least one returned item to the grid");
+      topSearchInputRef.current?.focus();
       return;
     }
+    for (const r of filled) {
+      if (r.quantity <= 0) {
+        toast.error(`Enter valid quantity for ${r.productName}`);
+        focusSrCell(`sr-qty-${r.id}`);
+        return;
+      }
+    }
+
+    const matchedCust =
+      customers.find((c) => c.id === form.customerId) ||
+      customers.find(
+        (c) =>
+          (form.customerMobile.trim() && c.mobile === form.customerMobile.trim()) ||
+          (form.customerName.trim() &&
+            c.name.toLowerCase() === form.customerName.trim().toLowerCase())
+      );
+
     setSaving(true);
     try {
       await salesReturnService.create({
-        customerId: form.customerId || undefined,
-        customerName: form.customerName || undefined,
-        customerMobile: form.customerMobile || undefined,
-        orderId: form.sourceType === "order" ? form.orderId : undefined,
-        posSaleId: form.sourceType === "pos" ? form.posSaleId : undefined,
+        customerId: matchedCust?.id || form.customerId || undefined,
+        customerName: form.customerName.trim() || matchedCust?.name || undefined,
+        customerMobile: form.customerMobile.trim() || matchedCust?.mobile || undefined,
+        orderId: form.sourceType === "order" ? form.orderId.trim() || undefined : undefined,
+        posSaleId: form.sourceType === "pos" ? form.posSaleId || undefined : undefined,
         returnDate: form.returnDate,
         reason: form.reason,
         returnType: form.returnType,
-        reasonNotes: form.reasonNotes || undefined,
+        reasonNotes: form.reasonNotes.trim() || undefined,
         createRefund: form.returnType === "refund",
         refundMethod: form.refundMethod,
-        items: [
-          {
-            productId: form.productId,
-            productName: form.productName,
-            quantity: form.quantity,
-            rate: form.rate,
-          },
-        ],
+        items: filled.map((r) => ({
+          productId: r.productId,
+          productName: r.productName,
+          barcode: r.barcode || undefined,
+          quantity: r.quantity,
+          rate: r.rate,
+        })),
       });
-      toast.success("Sales return saved — stock restored");
+      toast.success(`Sales return saved (${filled.length} items) — stock restored`);
       setShowForm(false);
       setForm(emptyForm);
+      setGridRows([newSalesReturnRow()]);
       load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed");
@@ -275,7 +480,19 @@ export default function SalesReturnsPage() {
               <span>Print Returns Register</span>
             </Button>
           )}
-          <Button onClick={() => setShowForm(!showForm)}>
+          <Button
+            onClick={() => {
+              setShowForm((prev) => {
+                const next = !prev;
+                if (next) {
+                  setGridRows([newSalesReturnRow()]);
+                  setTopSearch("");
+                  setTimeout(() => topSearchInputRef.current?.focus(), 60);
+                }
+                return next;
+              });
+            }}
+          >
             <Plus className="mr-1 h-4 w-4" />
             Create Return
           </Button>
@@ -283,130 +500,594 @@ export default function SalesReturnsPage() {
       </div>
 
       {showForm && (
-        <form
-          onSubmit={handleSubmit}
-          className="mb-6 grid gap-3 rounded-xl border bg-white p-4 sm:grid-cols-2 lg:grid-cols-3"
-        >
-          <select
-            className="rounded-lg border px-3 py-2"
-            value={form.sourceType}
-            onChange={(e) =>
-              setForm({ ...form, sourceType: e.target.value as "pos" | "order" })
-            }
-          >
-            <option value="pos">POS Bill</option>
-            <option value="order">Online Order</option>
-          </select>
-          {form.sourceType === "pos" ? (
-            <select
-              className="rounded-lg border px-3 py-2 sm:col-span-2"
-              value={form.posSaleId}
-              onChange={(e) => {
-                const sale = posSales.find((s) => s.id === e.target.value);
-                setForm({
-                  ...form,
-                  posSaleId: e.target.value,
-                  customerName: sale?.customer_name ?? "",
-                  customerMobile: sale?.customer_mobile ?? "",
-                });
-              }}
+        <div className="mb-6 flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-md">
+          <header className="flex flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-2 text-white">
+            <div className="flex items-center gap-2.5">
+              <RotateCcw className="h-4 w-4 text-amber-300 shrink-0" />
+              <div>
+                <h2 className="text-sm sm:text-base font-bold tracking-wide">
+                  Sales Return / Credit Note Grid
+                </h2>
+                <p className="hidden sm:block text-[11px] text-slate-300">
+                  Pick a bill item or search product by name/barcode → Qty ↵ → Rate ↵ → Save
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setShowForm(false)}
+              className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-rose-600 hover:border-rose-500 hover:text-white"
             >
-              <option value="">Select POS bill</option>
-              {posSales
-                .filter((s) => s.sale_status === "completed")
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.bill_number} — {formatPrice(s.total_amount)}
+              <X className="mr-1 h-3.5 w-3.5" />
+              Close
+            </Button>
+          </header>
+
+          {/* Header Strip */}
+          <div className="grid gap-2 border-b bg-slate-50 px-3 sm:px-4 py-2.5 sm:grid-cols-2 lg:grid-cols-12 items-end text-xs">
+            <label className="font-semibold text-slate-600 lg:col-span-2">
+              Source
+              <select
+                className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm font-medium text-slate-800"
+                value={form.sourceType}
+                onChange={(e) =>
+                  setForm({ ...form, sourceType: e.target.value as "pos" | "order" })
+                }
+              >
+                <option value="pos">POS Bill</option>
+                <option value="order">Online Order</option>
+              </select>
+            </label>
+
+            {form.sourceType === "pos" ? (
+              <label className="font-semibold text-slate-600 lg:col-span-3">
+                POS Bill Reference
+                <select
+                  className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-800"
+                  value={form.posSaleId}
+                  onChange={(e) => {
+                    const sale = posSales.find((s) => s.id === e.target.value);
+                    setForm({
+                      ...form,
+                      posSaleId: e.target.value,
+                      customerId: sale?.customer_id ?? "",
+                      customerName: sale?.customer_name ?? "",
+                      customerMobile: sale?.customer_mobile ?? "",
+                    });
+                  }}
+                >
+                  <option value="">Direct Counter Return (No Bill)</option>
+                  {posSales
+                    .filter((s) => s.sale_status === "completed")
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.bill_number} — {formatPrice(s.total_amount)}
+                        {s.customer_name ? ` (${s.customer_name})` : ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            ) : (
+              <label className="font-semibold text-slate-600 lg:col-span-3">
+                Order ID
+                <input
+                  placeholder="Enter Order ID"
+                  value={form.orderId}
+                  onChange={(e) => setForm({ ...form, orderId: e.target.value })}
+                  className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
+                />
+              </label>
+            )}
+
+            <label className="font-semibold text-slate-600 lg:col-span-2">
+              Customer Name
+              <input
+                placeholder="Customer name"
+                value={form.customerName}
+                onChange={(e) => setForm({ ...form, customerName: e.target.value })}
+                className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
+              />
+            </label>
+
+            <label className="font-semibold text-slate-600 lg:col-span-2">
+              Mobile
+              <input
+                placeholder="10-digit mobile"
+                value={form.customerMobile}
+                onChange={(e) => setForm({ ...form, customerMobile: e.target.value })}
+                className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
+              />
+            </label>
+
+            <label className="font-semibold text-slate-600 lg:col-span-1">
+              Date
+              <input
+                type="date"
+                value={form.returnDate}
+                onChange={(e) => setForm({ ...form, returnDate: e.target.value })}
+                className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
+              />
+            </label>
+
+            <label className="font-semibold text-slate-600 lg:col-span-1">
+              Reason
+              <select
+                className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs"
+                value={form.reason}
+                onChange={(e) =>
+                  setForm({ ...form, reason: e.target.value as typeof form.reason })
+                }
+              >
+                {SALES_RETURN_REASONS.map((r) => (
+                  <option key={r} value={r}>
+                    {SALES_RETURN_REASON_LABELS[r]}
                   </option>
                 ))}
-            </select>
-          ) : (
-            <Input
-              placeholder="Order ID"
-              value={form.orderId}
-              onChange={(e) => setForm({ ...form, orderId: e.target.value })}
-              className="sm:col-span-2"
-            />
+              </select>
+            </label>
+
+            <label className="font-semibold text-slate-600 lg:col-span-1">
+              Type
+              <select
+                className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs"
+                value={form.returnType}
+                onChange={(e) =>
+                  setForm({ ...form, returnType: e.target.value as typeof form.returnType })
+                }
+              >
+                {SALES_RETURN_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {SALES_RETURN_TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {/* Search & Quick Bill Items Strip */}
+          <div className="space-y-2 border-b bg-white px-3 sm:px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div ref={topSearchBoxRef} className="relative flex-1 min-w-[260px] max-w-xl">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  ref={topSearchInputRef}
+                  value={topSearch}
+                  onFocus={() => {
+                    if (topSearch.trim()) setShowTopSuggest(true);
+                  }}
+                  onChange={(e) => {
+                    setTopSearch(e.target.value);
+                    setTopSearchIdx(0);
+                    setShowTopSuggest(Boolean(e.target.value.trim()));
+                  }}
+                  onKeyDown={(e) => {
+                    if (showTopSuggest && topMatches.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setTopSearchIdx((i) => Math.min(topMatches.length - 1, i + 1));
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setTopSearchIdx((i) => Math.max(0, i - 1));
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setShowTopSuggest(false);
+                        return;
+                      }
+                    }
+                    if (e.key !== "Enter") return;
+                    e.preventDefault();
+                    const pick = topMatches[topSearchIdx] || topMatches[0];
+                    if (pick) {
+                      addItemToReturnGrid({
+                        productId: pick.id,
+                        productName: pick.name,
+                        barcode: pick.barcode,
+                        quantity: 1,
+                        rate: Number(pick.selling_price ?? pick.price ?? 0),
+                      });
+                    }
+                  }}
+                  placeholder="Scan barcode OR search product by name to add return row..."
+                  className="h-9 w-full rounded-lg border border-slate-300 bg-slate-50/70 pl-8 pr-8 text-sm focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                />
+                {showTopSuggest && topSearch.trim() && (
+                  <div className="absolute left-0 top-full z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+                    {topMatches.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-slate-500">
+                        No product matched &ldquo;{topSearch.trim()}&rdquo;
+                      </div>
+                    ) : (
+                      <ul className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                        {topMatches.map((p, idx) => (
+                          <li key={p.id}>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onMouseEnter={() => setTopSearchIdx(idx)}
+                              onClick={() =>
+                                addItemToReturnGrid({
+                                  productId: p.id,
+                                  productName: p.name,
+                                  barcode: p.barcode,
+                                  quantity: 1,
+                                  rate: Number(p.selling_price ?? p.price ?? 0),
+                                })
+                              }
+                              className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs ${
+                                idx === topSearchIdx ? "bg-amber-50" : "hover:bg-slate-50"
+                              }`}
+                            >
+                              <span className="font-semibold text-slate-900 text-sm truncate pr-2">
+                                {p.name}
+                              </span>
+                              <span className="shrink-0 font-mono font-bold text-[#1a365d]">
+                                {formatPrice(p.selling_price ?? p.price ?? 0)}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  placeholder="Optional return notes..."
+                  value={form.reasonNotes}
+                  onChange={(e) => setForm({ ...form, reasonNotes: e.target.value })}
+                  className="h-9 w-48 sm:w-60 rounded-lg border border-slate-300 px-2.5 text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const fresh = newSalesReturnRow();
+                    setGridRows((prev) => [...prev, fresh]);
+                    setTimeout(() => rowInputRefs.current[fresh.id]?.focus(), 30);
+                  }}
+                  className="h-9 text-xs gap-1"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Row
+                </Button>
+              </div>
+            </div>
+
+            {posItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                <span className="font-bold text-slate-600 mr-1">
+                  Bill Items ({selectedPos?.bill_number}):
+                </span>
+                {posItems.map((it) => (
+                  <button
+                    key={it.id}
+                    type="button"
+                    onClick={() =>
+                      addItemToReturnGrid({
+                        productId: it.product_id,
+                        productName: it.product_name,
+                        barcode: it.barcode,
+                        quantity: 1,
+                        rate: Number(it.rate ?? 0),
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-900 hover:bg-blue-100 cursor-pointer"
+                  >
+                    <span>+ {it.product_name}</span>
+                    <span className="text-blue-700">
+                      ({it.quantity} @ {formatPrice(it.rate)})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Grid Table */}
+          <div className="min-h-[180px] max-h-[360px] overflow-auto">
+            <table className="w-full min-w-[680px] border-collapse text-xs sm:text-sm">
+              <thead className="sticky top-0 z-10 bg-[#2c5282] text-white">
+                <tr className="text-left text-[11px] uppercase tracking-wide">
+                  <th className="w-10 border-r border-slate-500 px-2 py-2 text-center">#</th>
+                  <th className="min-w-[230px] border-r border-slate-500 px-2 py-2">Returned Item</th>
+                  <th className="w-36 border-r border-slate-500 px-2 py-2">Barcode</th>
+                  <th className="w-24 border-r border-slate-500 px-2 py-2 text-right">Return Qty</th>
+                  <th className="w-28 border-r border-slate-500 px-2 py-2 text-right">Rate (₹)</th>
+                  <th className="w-32 border-r border-slate-500 px-2 py-2 text-right">Refund / Line (₹)</th>
+                  <th className="w-10 px-1 py-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {gridRows.map((row, idx) => (
+                  <tr
+                    key={row.id}
+                    className={`border-b border-slate-200 ${
+                      activeRowId === row.id ? "bg-amber-50/70" : idx % 2 ? "bg-slate-50/70" : "bg-white"
+                    }`}
+                  >
+                    <td className="border-r border-slate-100 px-2 py-1 text-center font-mono text-xs text-slate-500">
+                      {idx + 1}
+                    </td>
+                    <td className="border-r border-slate-100 px-0 py-0.5">
+                      <input
+                        ref={(el) => {
+                          rowInputRefs.current[row.id] = el;
+                        }}
+                        value={row.productName}
+                        placeholder="Type product name..."
+                        onFocus={() => setActiveRowId(row.id)}
+                        onBlur={() => {
+                          setTimeout(() => setRowSuggestState((s) => (s?.rowId === row.id ? null : s)), 140);
+                        }}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setGridRows((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id ? { ...r, productName: val, productId: "" } : r
+                            )
+                          );
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          if (val.trim()) {
+                            setRowSuggestState({
+                              rowId: row.id,
+                              query: val,
+                              index: 0,
+                              rect: {
+                                top: Math.min(rect.bottom + 2, window.innerHeight - 240),
+                                left: rect.left,
+                                width: Math.min(Math.max(rect.width, 300), window.innerWidth - rect.left - 16),
+                              },
+                            });
+                          } else {
+                            setRowSuggestState(null);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (rowSuggestState?.rowId === row.id && rowMatches.length > 0) {
+                            if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              setRowSuggestState((s) =>
+                                s ? { ...s, index: Math.min(rowMatches.length - 1, s.index + 1) } : null
+                              );
+                              return;
+                            }
+                            if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              setRowSuggestState((s) =>
+                                s ? { ...s, index: Math.max(0, s.index - 1) } : null
+                              );
+                              return;
+                            }
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setRowSuggestState(null);
+                              return;
+                            }
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              const pick = rowMatches[rowSuggestState.index] || rowMatches[0];
+                              if (pick) {
+                                addItemToReturnGrid(
+                                  {
+                                    productId: pick.id,
+                                    productName: pick.name,
+                                    barcode: pick.barcode,
+                                    quantity: 1,
+                                    rate: Number(pick.selling_price ?? pick.price ?? 0),
+                                  },
+                                  { targetRowId: row.id }
+                                );
+                              }
+                              return;
+                            }
+                          }
+                        }}
+                        className={srCellClass("font-medium text-slate-900")}
+                      />
+                    </td>
+                    <td className="border-r border-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-500">
+                      {row.barcode || "—"}
+                    </td>
+                    <td className="border-r border-slate-100 px-0 py-0.5">
+                      <input
+                        id={`sr-qty-${row.id}`}
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={row.productId ? row.quantity : ""}
+                        placeholder="1"
+                        onFocus={() => setActiveRowId(row.id)}
+                        onChange={(e) =>
+                          setGridRows((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id
+                                ? recalcSalesReturnRow(r, { quantity: Number(e.target.value) || 0 })
+                                : r
+                            )
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            focusSrCell(`sr-rate-${row.id}`);
+                          }
+                        }}
+                        className={srCellClass("text-right font-bold tabular-nums")}
+                      />
+                    </td>
+                    <td className="border-r border-slate-100 px-0 py-0.5">
+                      <input
+                        id={`sr-rate-${row.id}`}
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        value={row.productId ? row.rate || "" : ""}
+                        placeholder="0.00"
+                        onFocus={() => setActiveRowId(row.id)}
+                        onChange={(e) =>
+                          setGridRows((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id
+                                ? recalcSalesReturnRow(r, {
+                                    rate: Number(e.target.value) || 0,
+                                    lastEdited: "rate",
+                                  })
+                                : r
+                            )
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            topSearchInputRef.current?.focus();
+                          }
+                        }}
+                        className={srCellClass("text-right font-mono tabular-nums")}
+                      />
+                    </td>
+                    <td className="border-r border-slate-100 px-0 py-0.5 bg-amber-50/40">
+                      <input
+                        id={`sr-total-${row.id}`}
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        value={row.productId ? row.lineTotal || "" : ""}
+                        placeholder="0.00"
+                        onFocus={() => setActiveRowId(row.id)}
+                        onChange={(e) =>
+                          setGridRows((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id
+                                ? recalcSalesReturnRow(r, {
+                                    lineTotal: Number(e.target.value) || 0,
+                                    lastEdited: "total",
+                                  })
+                                : r
+                            )
+                          )
+                        }
+                        className={srCellClass("text-right font-mono font-bold text-[#1a365d] tabular-nums")}
+                      />
+                    </td>
+                    <td className="px-1 py-0.5 text-center">
+                      {row.productId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGridRows((prev) => {
+                              const next = prev.filter((r) => r.id !== row.id);
+                              return next.length ? next : [newSalesReturnRow()];
+                            })
+                          }
+                          className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          aria-label="Remove row"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {rowSuggestState && rowMatches.length > 0 && (
+            <ul
+              style={{
+                top: rowSuggestState.rect.top,
+                left: rowSuggestState.rect.left,
+                width: rowSuggestState.rect.width,
+              }}
+              className="fixed z-50 max-h-56 overflow-auto rounded-xl border border-slate-200 bg-white shadow-2xl divide-y divide-slate-100"
+            >
+              {rowMatches.map((p, i) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() =>
+                      setRowSuggestState((s) => (s ? { ...s, index: i } : null))
+                    }
+                    onClick={() =>
+                      addItemToReturnGrid(
+                        {
+                          productId: p.id,
+                          productName: p.name,
+                          barcode: p.barcode,
+                          quantity: 1,
+                          rate: Number(p.selling_price ?? p.price ?? 0),
+                        },
+                        { targetRowId: rowSuggestState.rowId }
+                      )
+                    }
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs ${
+                      i === rowSuggestState.index ? "bg-amber-50" : "hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="font-semibold text-slate-900 truncate pr-2">{p.name}</span>
+                    <span className="shrink-0 font-mono font-bold text-[#1a365d]">
+                      {formatPrice(p.selling_price ?? p.price ?? 0)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
-          <Input
-            placeholder="Customer name"
-            value={form.customerName}
-            onChange={(e) => setForm({ ...form, customerName: e.target.value })}
-          />
-          <Input
-            placeholder="Customer mobile"
-            value={form.customerMobile}
-            onChange={(e) => setForm({ ...form, customerMobile: e.target.value })}
-          />
-          <Input
-            type="date"
-            value={form.returnDate}
-            onChange={(e) => setForm({ ...form, returnDate: e.target.value })}
-          />
-          <select
-            className="rounded-lg border px-3 py-2"
-            value={form.reason}
-            onChange={(e) =>
-              setForm({ ...form, reason: e.target.value as typeof form.reason })
-            }
-          >
-            {SALES_RETURN_REASONS.map((r) => (
-              <option key={r} value={r}>
-                {SALES_RETURN_REASON_LABELS[r]}
-              </option>
-            ))}
-          </select>
-          <select
-            className="rounded-lg border px-3 py-2"
-            value={form.returnType}
-            onChange={(e) =>
-              setForm({ ...form, returnType: e.target.value as typeof form.returnType })
-            }
-          >
-            {SALES_RETURN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {SALES_RETURN_TYPE_LABELS[t]}
-              </option>
-            ))}
-          </select>
-          <select
-            className="rounded-lg border px-3 py-2 sm:col-span-2"
-            value={form.productId}
-            onChange={(e) => {
-              const item = posItems.find((i) => i.product_id === e.target.value);
-              setForm({
-                ...form,
-                productId: e.target.value,
-                productName: item?.product_name ?? "",
-                rate: Number(item?.rate ?? 0),
-              });
-            }}
-            required
-          >
-            <option value="">Select product</option>
-            {posItems.map((i) => (
-              <option key={i.id} value={i.product_id}>
-                {i.product_name} — qty {i.quantity} @ {formatPrice(i.rate)}
-              </option>
-            ))}
-          </select>
-          <Input
-            type="number"
-            min={1}
-            placeholder="Return qty"
-            value={form.quantity}
-            onChange={(e) => setForm({ ...form, quantity: Number(e.target.value) })}
-          />
-          <Input
-            type="number"
-            placeholder="Rate"
-            value={form.rate}
-            onChange={(e) => setForm({ ...form, rate: Number(e.target.value) })}
-          />
-          <Button type="submit" disabled={saving} className="sm:col-span-2 lg:col-span-1">
-            Save Return
-          </Button>
-        </form>
+
+          {/* Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-slate-50 px-4 py-3">
+            <div className="text-xs text-slate-600">
+              <span>
+                Items: <strong>{gridRows.filter((r) => r.productId).length}</strong> · Qty:{" "}
+                <strong>
+                  {Math.round(
+                    gridRows
+                      .filter((r) => r.productId)
+                      .reduce((s, r) => s + Number(r.quantity || 0), 0) * 1000
+                  ) / 1000}
+                </strong>
+              </span>
+              <span className="ml-3 text-slate-500">
+                Stock will automatically be restored upon saving.
+              </span>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="text-right">
+                <span className="block text-[11px] font-semibold uppercase text-slate-500">
+                  Total Return Credit
+                </span>
+                <span className="font-mono text-lg font-black text-[#1a365d]">
+                  {formatPrice(
+                    gridRows
+                      .filter((r) => r.productId)
+                      .reduce((s, r) => s + Number(r.lineTotal || r.rate * r.quantity || 0), 0)
+                  )}
+                </span>
+              </div>
+              <Button
+                type="button"
+                onClick={() => void handleSubmit()}
+                disabled={saving || gridRows.filter((r) => r.productId).length === 0}
+                className="h-10 gap-1.5 font-bold cursor-pointer"
+              >
+                <span>
+                  Save Sales Return ({gridRows.filter((r) => r.productId).length} items)
+                </span>
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm flex flex-col">
