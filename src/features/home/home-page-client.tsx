@@ -297,23 +297,25 @@ export function HomePageClient() {
   const setCartOpen = useCartStore((s) => s.setOpen);
   const cartTotal = mounted ? getTotal() : 0;
   const cartCount = mounted ? getItemCount() : 0;
-  const [allProducts, setAllProducts] = useState<Product[]>(
-    () => productService.getCachedCatalogSync() ?? []
-  );
-  const [categories, setCategories] = useState<Category[]>(
-    () => categoryService.getCachedSync() ?? []
-  );
+  const [allProducts, setAllProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [offline, setOffline] = useState(false);
   const [activeDealCategory, setActiveDealCategory] = useState<string>("all");
   const [wishlistSet, setWishlistSet] = useState<Set<string>>(new Set());
 
   const homeTheme = useMemo(() => {
+    if (!mounted) return DEFAULT_HOME_THEME;
     if (settings?.home_theme) return normalizeHomeThemePrefs(settings.home_theme);
     const local = readLocalHomeTheme();
     return local ?? DEFAULT_HOME_THEME;
-  }, [settings?.home_theme]);
+  }, [mounted, settings?.home_theme]);
 
   useEffect(() => {
+    const cachedProds = productService.getCachedCatalogSync();
+    if (cachedProds?.length) setAllProducts(cachedProds);
+    const cachedCats = categoryService.getCachedSync();
+    if (cachedCats?.length) setCategories(cachedCats);
+
     let active = true;
     Promise.all([productService.getAll(), categoryService.getAll()])
       .then(([prods, cats]) => {

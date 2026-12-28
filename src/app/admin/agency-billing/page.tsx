@@ -30,6 +30,7 @@ import { toast } from "sonner";
 import { posService } from "@/services/erp/pos.service";
 import { inventoryService } from "@/services/erp/inventory.service";
 import { customerService } from "@/services/erp/customer.service";
+import { customerPriceService } from "@/services/erp/customer-price.service";
 import { settingsService } from "@/services/erp/settings.service";
 import { printAgencyGstInvoice } from "@/utils/agency-invoice-print";
 import { getStampPrefs } from "@/utils/stamp-prefs";
@@ -59,6 +60,9 @@ interface AgencyBillLine {
   mrp: number;
   discountPercent: number;
   gstPercentage: number; // verified product gst (0, 5, 12, 18, 28)
+  standardRate?: number;
+  isCustomerPrice?: boolean;
+  manualRateOverride?: boolean;
 }
 
 const GST_SLABS = [
@@ -217,6 +221,51 @@ export default function AgencyBillingPage() {
   };
 
   // Auto-detect existing customer if mobile is typed manually
+  const customerPricesMapRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    if (!selectedCustomerId) {
+      customerPricesMapRef.current = new Map();
+      setLines((prev) =>
+        prev.map((l) =>
+          l.isCustomerPrice && !l.manualRateOverride && l.standardRate !== undefined
+            ? { ...l, rate: l.standardRate, isCustomerPrice: false }
+            : l
+        )
+      );
+      return;
+    }
+
+    let active = true;
+    customerPriceService
+      .getCustomerPricesMap(selectedCustomerId)
+      .then((priceMap) => {
+        if (!active) return;
+        customerPricesMapRef.current = priceMap;
+        if (priceMap.size === 0) return;
+        let updatedCount = 0;
+        setLines((prev) =>
+          prev.map((l) => {
+            if (l.manualRateOverride) return l;
+            const saved = customerPriceService.lookupRate(priceMap, l.productId, l.unit);
+            if (saved === null || Math.abs(saved - l.rate) < 0.001) return l;
+            updatedCount += 1;
+            return { ...l, rate: saved, isCustomerPrice: true };
+          })
+        );
+        if (updatedCount > 0) {
+          toast.info("Applied saved party rate(s) for customer", {
+            id: "agency-party-rate",
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCustomerId]);
+
   useEffect(() => {
     if (selectedCustomerId) return;
     const cleanMobile = buyerMobile.trim();
@@ -303,15 +352,26 @@ export default function AgencyBillingPage() {
           ? Number(p.gst_percentage)
           : 0;
 
+      const defaultRate = Number(p.selling_price || p.price || 0);
+      const unitStr = p.unit || "pcs";
+      const savedPartyRate = customerPriceService.lookupRate(
+        customerPricesMapRef.current,
+        p.id,
+        unitStr
+      );
+
       const newLine: AgencyBillLine = {
         id: crypto.randomUUID(),
         productId: p.id,
         name: p.name,
         barcode: p.barcode || null,
         hsnCode: p.hsn_code || (p.barcode ? p.barcode.slice(0, 8) : "21039020"),
-        unit: p.unit || "pcs",
+        unit: unitStr,
         quantity: 1,
-        rate: Number(p.selling_price || p.price || 0),
+        rate: savedPartyRate !== null ? savedPartyRate : defaultRate,
+        standardRate: defaultRate,
+        isCustomerPrice: savedPartyRate !== null,
+        manualRateOverride: false,
         mrp: Number(p.mrp || p.selling_price || p.price || 0),
         discountPercent: Number(p.discount_percent || 0),
         gstPercentage: verifiedGst,
@@ -1327,10 +1387,17 @@ export default function AgencyBillingPage() {
                               onChange={(e) =>
                                 updateLine(l.id, {
                                   rate: Math.max(0, Number(e.target.value) || 0),
+                                  manualRateOverride: true,
+                                  isCustomerPrice: false,
                                 })
                               }
                               className="w-20 rounded-lg border border-gray-200 p-1 text-right font-semibold focus:border-blue-600 focus:outline-none"
                             />
+                            {l.isCustomerPrice && (
+                              <span className="mt-0.5 inline-block rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
+                                Party Rate
+                              </span>
+                            )}
                           </td>
 
                           {/* MRP */}

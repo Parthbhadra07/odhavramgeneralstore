@@ -361,7 +361,13 @@ export default function AdminDashboardPage() {
             <p className="text-sm text-gray-500">No sales data yet</p>
           ) : (
             <SimpleBarChart
-              data={topProducts.map((p) => ({ label: p.name.slice(0, 8), value: p.quantity, color: "#16a34a" }))}
+              data={topProducts.map((p, idx) => ({
+                id: `${p.name}-${idx}`,
+                label: p.name.slice(0, 8),
+                title: p.name,
+                value: p.quantity,
+                color: "#16a34a",
+              }))}
               height={180}
             />
           )}

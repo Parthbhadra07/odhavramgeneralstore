@@ -234,15 +234,10 @@ export function AdminGlobalShortcuts() {
       const key = e.key.toLowerCase();
       const isAlt = e.altKey;
 
-      // Function keys work everywhere
+      // Function keys: F1 opens POS Billing from anywhere; F2-F10 are reserved for POS billing actions
       if (e.key === "F1") {
         e.preventDefault();
         navigateIfAllowed("/admin/pos", "Opening Invoice POS Billing (F1 / Alt+1)...");
-        return;
-      }
-      if (e.key === "F2") {
-        e.preventDefault();
-        navigateIfAllowed("/admin/purchases", "Opening Purchases (F2 / Alt+3)...");
         return;
       }
 
@@ -272,7 +267,7 @@ export function AdminGlobalShortcuts() {
           navigateIfAllowed("/admin/agency-billing", "Opening Agency Wholesale Billing (Alt+2)...");
           return;
         }
-        if (key === "3" || key === "p") {
+        if (key === "3") {
           e.preventDefault();
           navigateIfAllowed("/admin/purchases", "Opening Purchases (Alt+3)...");
           return;

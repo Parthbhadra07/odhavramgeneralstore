@@ -41,10 +41,12 @@ export function Navbar() {
   const mounted = useMounted();
   const { profile, isStaff } = useAuth();
   const { settings } = useStoreSettings();
-  const customLogo = settings?.store_logo_url?.trim() || "";
-  const homeTheme = settings?.home_theme
-    ? normalizeHomeThemePrefs(settings.home_theme)
-    : readLocalHomeTheme();
+  const customLogo = mounted ? settings?.store_logo_url?.trim() || "" : "";
+  const homeTheme = !mounted
+    ? null
+    : settings?.home_theme
+      ? normalizeHomeThemePrefs(settings.home_theme)
+      : readLocalHomeTheme();
   const accentBtn = homeTheme?.buttonAccentColor || "var(--site-primary)";
   const navbarBg = homeTheme?.navbarBgColor || "#ffffff";
   const { getItemCount, setOpen } = useCartStore();

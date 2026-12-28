@@ -3,6 +3,7 @@ export { posService } from "./pos.service";
 export { purchaseService } from "./purchase.service";
 export { supplierService } from "./supplier.service";
 export { customerService } from "./customer.service";
+export { customerPriceService } from "./customer-price.service";
 export { loyaltyService } from "./loyalty.service";
 export { creditService } from "./credit.service";
 export { expenseService } from "./expense.service";

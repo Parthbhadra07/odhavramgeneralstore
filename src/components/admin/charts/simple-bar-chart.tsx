@@ -3,7 +3,9 @@
 import { cn } from "@/utils/cn";
 
 export interface ChartDatum {
+  id?: string;
   label: string;
+  title?: string;
   value: number;
   color?: string;
 }
@@ -33,10 +35,11 @@ export function SimpleBarChart({
 
   return (
     <div className={cn("flex items-end gap-2", className)} style={{ height }}>
-      {data.map((d) => {
+      {data.map((d, idx) => {
         const pct = (d.value / max) * 100;
+        const fullTitle = d.title || d.label;
         return (
-          <div key={d.label} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+          <div key={d.id ?? `${d.label}-${idx}`} className="flex min-w-0 flex-1 flex-col items-center gap-1">
             <span className="text-[10px] font-medium text-gray-600 sm:text-xs">
               {formatValue(d.value)}
             </span>
@@ -47,9 +50,12 @@ export function SimpleBarChart({
                 backgroundColor: d.color ?? "#16a34a",
                 minHeight: d.value > 0 ? 4 : 0,
               }}
-              title={`${d.label}: ${formatValue(d.value)}`}
+              title={`${fullTitle}: ${formatValue(d.value)}`}
             />
-            <span className="max-w-full truncate text-center text-[10px] text-gray-500 sm:text-xs">
+            <span
+              title={fullTitle}
+              className="max-w-full truncate text-center text-[10px] text-gray-500 sm:text-xs"
+            >
               {d.label}
             </span>
           </div>

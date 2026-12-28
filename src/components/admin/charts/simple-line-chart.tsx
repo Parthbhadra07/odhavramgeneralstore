@@ -53,13 +53,13 @@ export function SimpleLineChart({
         </defs>
         <path d={areaD} fill="url(#lineGrad)" />
         <path d={pathD} fill="none" stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-        {points.map((p) => (
-          <circle key={p.label} cx={p.x} cy={p.y} r="1.8" fill={color} />
+        {points.map((p, idx) => (
+          <circle key={`${p.label}-${idx}`} cx={p.x} cy={p.y} r="1.8" fill={color} />
         ))}
       </svg>
       <div className="mt-2 flex justify-between gap-1 text-[10px] text-gray-500 sm:text-xs">
-        {data.map((d) => (
-          <span key={d.label} className="truncate text-center" title={`${d.label}: ${formatValue(d.value)}`}>
+        {data.map((d, idx) => (
+          <span key={`${d.label}-${idx}`} className="truncate text-center" title={`${d.label}: ${formatValue(d.value)}`}>
             {d.label}
           </span>
         ))}

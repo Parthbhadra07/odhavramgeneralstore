@@ -16,11 +16,12 @@ export default function QuickPosPage() {
     "/admin/inventory/price-checker"
   );
 
-  // Shortcut for Printer Settings (F10 or Alt+P)
+  // Shortcut for Printer Settings (F10)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "F10" || (e.altKey && (e.key === "p" || e.key === "P"))) {
+      if (e.key === "F10") {
         e.preventDefault();
+        e.stopPropagation();
         window.dispatchEvent(new CustomEvent("open-printer-settings"));
       }
     };

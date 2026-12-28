@@ -15,6 +15,7 @@ import { lineItemInclusiveGst } from "@/utils/gst";
 import { loyaltyService } from "./loyalty.service";
 import { creditService } from "./credit.service";
 import { customerService } from "./customer.service";
+import { customerPriceService } from "./customer-price.service";
 import { lotService } from "./lot.service";
 import { settingsService } from "./settings.service";
 import { syncManager } from "@/lib/offline/sync-manager";
@@ -336,6 +337,12 @@ export const posService = {
             `POS bill ${billNumber}`
           );
         }
+        void customerPriceService.saveFromPosSale({
+          customerId,
+          saleId,
+          isCreditSale: isCreditSale || splitCreditAmount > 0,
+          lines: params.lines,
+        });
       }
 
       const created = (await this.getById(saleId)) as PosSale;

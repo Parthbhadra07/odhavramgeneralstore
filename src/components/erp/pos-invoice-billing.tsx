@@ -38,7 +38,13 @@ import {
 } from "@/components/erp/pos-loose-weight-modal";
 import { OfflineStatusBanner } from "@/components/erp/offline-status-banner";
 import { normalizeScannedBarcode } from "@/lib/barcode-scan-formats";
-import { customerService, inventoryService, posService, settingsService } from "@/services/erp";
+import {
+  customerService,
+  customerPriceService,
+  inventoryService,
+  posService,
+  settingsService,
+} from "@/services/erp";
 import { useStoreSettings } from "@/hooks/use-store-settings";
 import { useAuth } from "@/hooks/use-auth";
 import type { Customer, ErpProduct, PosCartLine, PosSale } from "@/types/erp";
@@ -75,6 +81,8 @@ type InvoiceRow = {
   barcode: string | null;
   lotId: string | null;
   isLoose?: boolean;
+  isCustomerPrice?: boolean;
+  manualRateOverride?: boolean;
 };
 
 function newRow(): InvoiceRow {
@@ -139,7 +147,19 @@ export function PosInvoiceBilling() {
   const [suggestions, setSuggestions] = useState<ErpProduct[]>([]);
   const [suggestIndex, setSuggestIndex] = useState(0);
   const [showSuggest, setShowSuggest] = useState(false);
+  const [rowSuggestPos, setRowSuggestPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
   const [scanCode, setScanCode] = useState("");
+  const [scanResults, setScanResults] = useState<ErpProduct[]>([]);
+  const [scanSuggestIndex, setScanSuggestIndex] = useState(0);
+  const [showScanSuggest, setShowScanSuggest] = useState(false);
+  const [scanSearching, setScanSearching] = useState(false);
+  const scanSearchSeqRef = useRef(0);
+  const scanContainerRef = useRef<HTMLDivElement | null>(null);
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
   const [showCameraScan, setShowCameraScan] = useState(false);
   const [showProductLookup, setShowProductLookup] = useState(false);
   const [productLookupTab, setProductLookupTab] = useState<"details" | "weight">("details");
@@ -171,6 +191,7 @@ export function PosInvoiceBilling() {
   const itemInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const scanInputRef = useRef<HTMLInputElement | null>(null);
   const savePrintTimerRef = useRef<number | null>(null);
+  const customerPricesMapRef = useRef<Map<string, number>>(new Map());
   const [lastScannedRowId, setLastScannedRowId] = useState<string | null>(null);
   const lastScannedRowIdRef = useRef<string | null>(null);
   const qtyReturnToScanRef = useRef(false);
@@ -231,6 +252,60 @@ export function PosInvoiceBilling() {
     requestAnimationFrame(() => scanInputRef.current?.focus());
   }, [loadHeld]);
 
+  // Auto-load remembered customer prices when customer is selected/changed
+  useEffect(() => {
+    const custId = selectedCustomer?.id;
+    if (!custId) {
+      customerPricesMapRef.current = new Map();
+      setRows((prev) =>
+        prev.map((r) => {
+          if (!r.productId || !r.isCustomerPrice || r.manualRateOverride) return r;
+          const base = Number(r.baseRate ?? r.rate);
+          let fallbackRate = base;
+          if (r.unit === "pkt") {
+            const pcs = Number(r.piecesPerPacket) > 1 ? Number(r.piecesPerPacket) : 1;
+            fallbackRate = Number(r.packetSellingPrice) || base * pcs;
+          } else if (r.unit === "box") {
+            const pcs = Number(r.piecesPerPacket) > 1 ? Number(r.piecesPerPacket) : 1;
+            const pkts = Number(r.packetsPerBox) || 1;
+            fallbackRate = Number(r.boxSellingPrice) || base * pcs * pkts;
+          }
+          return { ...r, rate: Math.round(fallbackRate * 100) / 100, isCustomerPrice: false };
+        })
+      );
+      return;
+    }
+
+    let active = true;
+    customerPriceService
+      .getCustomerPricesMap(custId)
+      .then((priceMap) => {
+        if (!active) return;
+        customerPricesMapRef.current = priceMap;
+        if (priceMap.size === 0) return;
+        let updatedCount = 0;
+        setRows((prev) =>
+          prev.map((r) => {
+            if (!r.productId || r.manualRateOverride) return r;
+            const saved = customerPriceService.lookupRate(priceMap, r.productId, r.unit);
+            if (saved === null || Math.abs(saved - r.rate) < 0.001) return r;
+            updatedCount += 1;
+            return { ...r, rate: saved, isCustomerPrice: true };
+          })
+        );
+        if (updatedCount > 0) {
+          toast.info(`Applied saved party rate for ${selectedCustomer.name}`, {
+            id: "pos-party-rate",
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCustomer?.id, selectedCustomer?.name]);
+
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (showEditLookupModal) {
@@ -288,9 +363,11 @@ export function PosInvoiceBilling() {
 
       if (e.key === "F2") {
         e.preventDefault();
+        e.stopPropagation();
         qtyReturnToScanRef.current = false;
         scanInputRef.current?.focus();
         scanInputRef.current?.select();
+        return;
       }
       if (
         (e.altKey && (e.key === "g" || e.key === "G")) ||
@@ -311,6 +388,7 @@ export function PosInvoiceBilling() {
       }
       if (e.key === "F5") {
         e.preventDefault();
+        e.stopPropagation();
         const target =
           rows.find((r) => r.id === (lastScannedRowIdRef.current || lastScannedRowId) && r.productId) ||
           filledLines[filledLines.length - 1];
@@ -323,36 +401,38 @@ export function PosInvoiceBilling() {
         requestAnimationFrame(() => focusCell(`qty-${target.id}`));
         return;
       }
-      if (e.key === "F3") {
-        e.preventDefault();
-        setShowProductLookup((s) => !s);
-      }
       if (e.key === "F4") {
         e.preventDefault();
+        e.stopPropagation();
         resetInvoice();
         toast.message("New invoice");
+        return;
       }
       if (activeRowId) {
-        if (e.altKey && (e.key === "p" || e.key === "P" || e.key === "1")) {
+        if (e.altKey && (e.key === "p" || e.key === "P")) {
           e.preventDefault();
+          e.stopPropagation();
           switchRowUnit(activeRowId, "pcs");
           toast.info("Switched to Pcs (1 pc)");
           return;
         }
-        if (e.altKey && (e.key === "k" || e.key === "K" || e.key === "2")) {
+        if (e.altKey && (e.key === "k" || e.key === "K")) {
           e.preventDefault();
+          e.stopPropagation();
           switchRowUnit(activeRowId, "pkt");
           toast.info("Switched to Packet");
           return;
         }
-        if (e.altKey && (e.key === "b" || e.key === "B" || e.key === "3")) {
+        if (e.altKey && (e.key === "b" || e.key === "B")) {
           e.preventDefault();
+          e.stopPropagation();
           switchRowUnit(activeRowId, "box");
           toast.info("Switched to Box");
           return;
         }
         if (e.altKey && (e.key === "u" || e.key === "U")) {
           e.preventDefault();
+          e.stopPropagation();
           const target = rows.find((r) => r.id === activeRowId);
           if (target) {
             const hasPkt = Number(target.piecesPerPacket) > 1;
@@ -365,21 +445,29 @@ export function PosInvoiceBilling() {
 
       if (e.key === "F3") {
         e.preventDefault();
+        e.stopPropagation();
         setProductLookupTab("details");
         setShowProductLookup(true);
+        return;
       }
       if (e.key === "F7") {
         e.preventDefault();
+        e.stopPropagation();
         setProductLookupTab("weight");
         setShowProductLookup(true);
+        return;
       }
       if ((e.key === "F8" || e.key === "F9") && filledLines.length) {
         e.preventDefault();
+        e.stopPropagation();
         promptCheckoutRef.current();
+        return;
       }
       if (e.key === "F6" && filledLines.length) {
         e.preventDefault();
+        e.stopPropagation();
         void holdBillRef.current();
+        return;
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -445,6 +533,10 @@ export function PosInvoiceBilling() {
     markLastScannedRow(null);
     qtyReturnToScanRef.current = false;
     setShowSuggest(false);
+    setRowSuggestPos(null);
+    setScanCode("");
+    setScanResults([]);
+    setShowScanSuggest(false);
     setCheckoutStep("idle");
     setSaveBillHighlight(false);
     setShowCustomerPromptModal(false);
@@ -488,11 +580,19 @@ export function PosInvoiceBilling() {
           packMultiplier = totalPcsInBox;
           rate = Number(r.boxSellingPrice) || (baseRate * totalPcsInBox);
         }
+        const savedPartyRate = customerPriceService.lookupRate(
+          customerPricesMapRef.current,
+          r.productId,
+          nextUnit
+        );
+        const finalRate = savedPartyRate !== null ? savedPartyRate : Math.round(rate * 100) / 100;
         return {
           ...r,
           unit: nextUnit,
           packMultiplier,
-          rate: Math.round(rate * 100) / 100,
+          rate: finalRate,
+          isCustomerPrice: savedPartyRate !== null,
+          manualRateOverride: false,
         };
       })
     );
@@ -591,12 +691,15 @@ export function PosInvoiceBilling() {
       setLooseModalItem({ product, lot: null, rowId });
       return;
     }
-    const piecesPerPkt = Number(product.pieces_per_packet) || 12;
-    const pktsPerBox = Number(product.packets_per_box) || 12;
-    const totalPcsInBox = piecesPerPkt * pktsPerBox;
+    const rawPcsPerPkt = Number(product.pieces_per_packet);
+    const hasPacketTier = rawPcsPerPkt > 1;
+    const piecesPerPkt = hasPacketTier ? rawPcsPerPkt : 1;
+    const pktsPerBox = Number(product.packets_per_box) || 1;
+    const totalPcsInBox = hasPacketTier ? piecesPerPkt * pktsPerBox : pktsPerBox;
     const baseRate = Number(product.selling_price ?? product.price);
 
     let unit = initialUnit;
+    if (unit === "pkt" && !hasPacketTier) unit = "pcs";
     let packMultiplier = 1;
     let rate = baseRate;
     if (unit === "pkt") {
@@ -605,6 +708,15 @@ export function PosInvoiceBilling() {
     } else if (unit === "box") {
       packMultiplier = totalPcsInBox;
       rate = Number(product.box_selling_price) || (baseRate * totalPcsInBox);
+    }
+    const savedPartyRate = customerPriceService.lookupRate(
+      customerPricesMapRef.current,
+      product.id,
+      unit
+    );
+    const isPartyRate = savedPartyRate !== null;
+    if (isPartyRate) {
+      rate = savedPartyRate;
     }
 
     setRows((prev) => {
@@ -624,6 +736,8 @@ export function PosInvoiceBilling() {
               baseRate,
               quantity: initialMultiplier || r.quantity || 1,
               rate,
+              isCustomerPrice: isPartyRate,
+              manualRateOverride: false,
               discountPercent: Number(product.discount_percent ?? 0),
               gstPercentage: Number(product.gst_percentage ?? 0),
               barcode: product.barcode,
@@ -637,10 +751,248 @@ export function PosInvoiceBilling() {
     markLastScannedRow(rowId);
     setShowSuggest(false);
     setSuggestions([]);
+    setRowSuggestPos(null);
   };
 
+  const addResolvedProductToRows = useCallback(
+    (
+      product: ErpProduct,
+      lot: { id: string; barcode: string; current_stock: number; selling_price: number | null } | null,
+      options?: {
+        multiplier?: number;
+        targetUnit?: "pcs" | "pkt" | "box";
+        resolvedUnit?: "pcs" | "pkt" | "box";
+        clearRowId?: string;
+        keepScanFocus?: boolean;
+      }
+    ) => {
+      let multiplier = options?.multiplier ?? 1;
+      const targetUnit = options?.targetUnit;
+      const stock = lot ? lot.current_stock : product.stock;
+      if (stock <= 0) {
+        toast.error(`${product.name} is out of stock`);
+        return false;
+      }
+
+      const isLoose = Boolean(
+        product.is_loose ||
+          product.unit?.toLowerCase() === "kg" ||
+          product.unit?.toLowerCase() === "loose"
+      );
+
+      if (isLoose) {
+        setLooseModalItem({
+          product,
+          lot: lot
+            ? {
+                id: lot.id,
+                barcode: lot.barcode,
+                current_stock: lot.current_stock,
+                selling_price: lot.selling_price,
+              }
+            : null,
+          rowId: options?.clearRowId,
+        });
+        setShowSuggest(false);
+        setSuggestions([]);
+        setRowSuggestPos(null);
+        setScanResults([]);
+        setShowScanSuggest(false);
+        setScanCode("");
+        return true;
+      }
+
+      const rawPcsPerPkt = Number(product.pieces_per_packet);
+      const hasPacketTier = rawPcsPerPkt > 1;
+      const piecesPerPkt = hasPacketTier ? rawPcsPerPkt : 1;
+      const pktsPerBox = Number(product.packets_per_box) || 1;
+      const totalPcsInBox = hasPacketTier ? piecesPerPkt * pktsPerBox : pktsPerBox;
+      const baseRate = Number(lot?.selling_price ?? product.selling_price ?? product.price);
+
+      let unit: "pcs" | "pkt" | "box" = targetUnit || options?.resolvedUnit || "pcs";
+      if (unit === "pkt" && !hasPacketTier) unit = "pcs";
+      let packMultiplier = 1;
+      let rate = baseRate;
+
+      // Auto-calculate packet or box from scan multiplier if no unit explicitly specified
+      if (!targetUnit && unit === "pcs") {
+        if (totalPcsInBox > 1 && multiplier >= totalPcsInBox && multiplier % totalPcsInBox === 0) {
+          unit = "box";
+          packMultiplier = totalPcsInBox;
+          rate = Number(product.box_selling_price) || baseRate * totalPcsInBox;
+          multiplier = multiplier / totalPcsInBox;
+          toast.info(`Auto-calculated: ${multiplier} Box`);
+        } else if (hasPacketTier && multiplier >= piecesPerPkt && multiplier % piecesPerPkt === 0) {
+          unit = "pkt";
+          packMultiplier = piecesPerPkt;
+          rate = Number(product.packet_selling_price) || baseRate * piecesPerPkt;
+          multiplier = multiplier / piecesPerPkt;
+          toast.info(`Auto-calculated: ${multiplier} Packet`);
+        }
+      }
+
+      if (unit === "pkt") {
+        packMultiplier = piecesPerPkt;
+        rate = Number(product.packet_selling_price) || baseRate * piecesPerPkt;
+      } else if (unit === "box") {
+        packMultiplier = totalPcsInBox;
+        rate = Number(product.box_selling_price) || baseRate * totalPcsInBox;
+      }
+
+      const savedScanPartyRate = customerPriceService.lookupRate(
+        customerPricesMapRef.current,
+        product.id,
+        unit
+      );
+      const isScanPartyRate = savedScanPartyRate !== null;
+      if (isScanPartyRate) {
+        rate = savedScanPartyRate;
+      }
+
+      const lotId = lot?.id ?? null;
+      const barcode = lot?.barcode ?? product.barcode;
+      const fallbackNewRow = newRow();
+      let affectedRowId: string | null = null;
+
+      setRows((prev) => {
+        const existing = prev.find(
+          (r) => r.productId === product.id && (r.lotId ?? null) === lotId && r.unit === unit
+        );
+        if (existing) {
+          affectedRowId = existing.id;
+          const totalExistingPieces = existing.quantity * (existing.packMultiplier || 1);
+          const newTotalPieces = totalExistingPieces + multiplier * packMultiplier;
+          if (newTotalPieces > stock) {
+            toast.error("Not enough stock");
+            return prev;
+          }
+
+          // If existing row is in loose pcs, check if repeated scanning reaches packet or box
+          if (existing.unit === "pcs") {
+            if (totalPcsInBox > 1 && newTotalPieces >= totalPcsInBox && newTotalPieces % totalPcsInBox === 0) {
+              const boxes = newTotalPieces / totalPcsInBox;
+              const boxRate = Number(existing.boxSellingPrice) || baseRate * totalPcsInBox;
+              toast.info(`Auto-calculated: ${newTotalPieces} pcs = ${boxes} Box`);
+              let next = prev.map((r) =>
+                r.id === existing.id
+                  ? {
+                      ...r,
+                      unit: "box" as const,
+                      packMultiplier: totalPcsInBox,
+                      rate: Math.round(boxRate * 100) / 100,
+                      quantity: boxes,
+                    }
+                  : r
+              );
+              if (options?.clearRowId && options.clearRowId !== existing.id) {
+                next = next.map((r) => (r.id === options.clearRowId ? { ...newRow(), id: r.id } : r));
+              }
+              return next;
+            }
+            if (hasPacketTier && newTotalPieces >= piecesPerPkt && newTotalPieces % piecesPerPkt === 0) {
+              const pkts = newTotalPieces / piecesPerPkt;
+              const pktRate = Number(existing.packetSellingPrice) || baseRate * piecesPerPkt;
+              toast.info(`Auto-calculated: ${newTotalPieces} pcs = ${pkts} Packet`);
+              let next = prev.map((r) =>
+                r.id === existing.id
+                  ? {
+                      ...r,
+                      unit: "pkt" as const,
+                      packMultiplier: piecesPerPkt,
+                      rate: Math.round(pktRate * 100) / 100,
+                      quantity: pkts,
+                    }
+                  : r
+              );
+              if (options?.clearRowId && options.clearRowId !== existing.id) {
+                next = next.map((r) => (r.id === options.clearRowId ? { ...newRow(), id: r.id } : r));
+              }
+              return next;
+            }
+          }
+
+          let next = prev.map((r) =>
+            r.id === existing.id ? { ...r, quantity: r.quantity + multiplier } : r
+          );
+          if (options?.clearRowId && options.clearRowId !== existing.id) {
+            next = next.map((r) =>
+              r.id === options.clearRowId ? { ...newRow(), id: r.id } : r
+            );
+          }
+          return next;
+        }
+
+        const filled: Omit<InvoiceRow, "id"> = {
+          productId: product.id,
+          name: product.name,
+          hsn: product.hsn_code ?? "",
+          unit,
+          packMultiplier,
+          piecesPerPacket: piecesPerPkt,
+          packetsPerBox: pktsPerBox,
+          packetSellingPrice: product.packet_selling_price ?? null,
+          boxSellingPrice: product.box_selling_price ?? null,
+          baseRate,
+          quantity: multiplier,
+          rate,
+          isCustomerPrice: isScanPartyRate,
+          manualRateOverride: false,
+          discountPercent: Number(product.discount_percent ?? 0),
+          gstPercentage: Number(product.gst_percentage ?? 0),
+          barcode,
+          lotId,
+        };
+
+        const targetId =
+          options?.clearRowId && prev.some((r) => r.id === options.clearRowId && !r.productId)
+            ? options.clearRowId
+            : prev.find((r) => !r.productId)?.id;
+
+        affectedRowId = targetId ?? fallbackNewRow.id;
+
+        let next = targetId
+          ? prev.map((r) => (r.id === targetId ? { ...r, ...filled } : r))
+          : [...prev, { ...fallbackNewRow, ...filled }];
+
+        if (next.every((r) => r.productId)) next = [...next, newRow()];
+        return next;
+      });
+
+      queueMicrotask(() => {
+        if (affectedRowId) {
+          markLastScannedRow(affectedRowId);
+          document.getElementById(`invoice-row-${affectedRowId}`)?.scrollIntoView({
+            block: "nearest",
+          });
+        }
+      });
+
+      const unitSuffix = unit === "pcs" ? "" : ` [${unit.toUpperCase()}]`;
+      toast.success(`Added: ${product.name}${unitSuffix}`, { id: "pos-scan-added" });
+      setShowSuggest(false);
+      setSuggestions([]);
+      setRowSuggestPos(null);
+      setScanResults([]);
+      setShowScanSuggest(false);
+      setScanCode("");
+      if (options?.keepScanFocus) {
+        requestAnimationFrame(() => scanInputRef.current?.focus());
+      }
+      return true;
+    },
+    [markLastScannedRow]
+  );
+
   const addProductFromScan = useCallback(
-    async (rawBarcode: string, options?: { keepScanFocus?: boolean; clearRowId?: string; exactBarcodeOnly?: boolean }) => {
+    async (
+      rawBarcode: string,
+      options?: {
+        keepScanFocus?: boolean;
+        clearRowId?: string;
+        exactBarcodeOnly?: boolean;
+        promptPickOnMultiple?: boolean;
+      }
+    ) => {
       let code = normalizeScannedBarcode(rawBarcode);
       if (!code) return false;
 
@@ -660,212 +1012,130 @@ export function PosInvoiceBilling() {
 
       try {
         const resolved = await inventoryService.resolveByBarcode(code);
-        let product = resolved?.product ?? null;
-        if (!product && !options?.exactBarcodeOnly) {
-          product = (await inventoryService.listProducts({ search: code }))[0] ?? null;
+        if (resolved?.product) {
+          return addResolvedProductToRows(
+            resolved.product,
+            resolved.lot
+              ? {
+                  id: resolved.lot.id,
+                  barcode: resolved.lot.barcode,
+                  current_stock: resolved.lot.current_stock,
+                  selling_price: resolved.lot.selling_price,
+                }
+              : null,
+            {
+              multiplier,
+              targetUnit,
+              resolvedUnit: (resolved as { unit?: "pcs" | "pkt" | "box" }).unit,
+              clearRowId: options?.clearRowId,
+              keepScanFocus: options?.keepScanFocus,
+            }
+          );
         }
-        if (!product) {
+
+        if (options?.exactBarcodeOnly) {
           toast.error("Product not found for this barcode");
           return false;
         }
 
-        const lot = resolved?.lot;
-        const stock = lot ? lot.current_stock : product.stock;
-        if (stock <= 0) {
-          toast.error(`${product.name} is out of stock`);
+        const matches = await inventoryService.listProducts({ search: code });
+        if (!matches.length) {
+          toast.error(`No product found for "${code}"`);
           return false;
         }
 
-        const isLoose = Boolean(
-          product.is_loose ||
-            product.unit?.toLowerCase() === "kg" ||
-            product.unit?.toLowerCase() === "loose"
-        );
-
-        if (isLoose) {
-          setLooseModalItem({
-            product,
-            lot: lot
-              ? {
-                  id: lot.id,
-                  barcode: lot.barcode,
-                  current_stock: lot.current_stock,
-                  selling_price: lot.selling_price,
-                }
-              : null,
-            rowId: options?.clearRowId,
-          });
-          setShowSuggest(false);
-          setSuggestions([]);
-          setScanCode("");
-          return true;
+        if (options?.promptPickOnMultiple && matches.length > 1) {
+          setScanResults(matches.slice(0, 12));
+          setScanSuggestIndex(0);
+          setShowScanSuggest(true);
+          return "pick" as const;
         }
 
-        const rawPcsPerPkt = Number(product.pieces_per_packet);
-        const hasPacketTier = rawPcsPerPkt > 1;
-        const piecesPerPkt = hasPacketTier ? rawPcsPerPkt : 1;
-        const pktsPerBox = Number(product.packets_per_box) || 1;
-        const totalPcsInBox = hasPacketTier ? piecesPerPkt * pktsPerBox : pktsPerBox;
-        const baseRate = Number(lot?.selling_price ?? product.selling_price ?? product.price);
-
-        let unit: "pcs" | "pkt" | "box" = targetUnit || (resolved as any)?.unit || "pcs";
-        let packMultiplier = 1;
-        let rate = baseRate;
-
-        // Auto-calculate packet or box from scan multiplier if no unit explicitly specified
-        if (!targetUnit && unit === "pcs") {
-          if (totalPcsInBox > 1 && multiplier >= totalPcsInBox && multiplier % totalPcsInBox === 0) {
-            unit = "box";
-            packMultiplier = totalPcsInBox;
-            rate = Number(product.box_selling_price) || (baseRate * totalPcsInBox);
-            multiplier = multiplier / totalPcsInBox;
-            toast.info(`Auto-calculated: ${multiplier} Box`);
-          } else if (hasPacketTier && multiplier >= piecesPerPkt && multiplier % piecesPerPkt === 0) {
-            unit = "pkt";
-            packMultiplier = piecesPerPkt;
-            rate = Number(product.packet_selling_price) || (baseRate * piecesPerPkt);
-            multiplier = multiplier / piecesPerPkt;
-            toast.info(`Auto-calculated: ${multiplier} Packet`);
-          }
-        }
-
-        if (unit === "pkt") {
-          packMultiplier = piecesPerPkt;
-          rate = Number(product.packet_selling_price) || (baseRate * piecesPerPkt);
-        } else if (unit === "box") {
-          packMultiplier = totalPcsInBox;
-          rate = Number(product.box_selling_price) || (baseRate * totalPcsInBox);
-        }
-
-        const lotId = lot?.id ?? null;
-        const barcode = lot?.barcode ?? product.barcode;
-        const fallbackNewRow = newRow();
-        let affectedRowId: string | null = null;
-
-        setRows((prev) => {
-          const existing = prev.find(
-            (r) => r.productId === product.id && (r.lotId ?? null) === lotId && r.unit === unit
-          );
-          if (existing) {
-            affectedRowId = existing.id;
-            const totalExistingPieces = existing.quantity * (existing.packMultiplier || 1);
-            const newTotalPieces = totalExistingPieces + (multiplier * packMultiplier);
-            if (newTotalPieces > stock) {
-              toast.error("Not enough stock");
-              return prev;
-            }
-
-            // If existing row is in loose pcs, check if repeated scanning reaches packet or box
-            if (existing.unit === "pcs") {
-              if (totalPcsInBox > 1 && newTotalPieces >= totalPcsInBox && newTotalPieces % totalPcsInBox === 0) {
-                const boxes = newTotalPieces / totalPcsInBox;
-                const boxRate = Number(existing.boxSellingPrice) || (baseRate * totalPcsInBox);
-                toast.info(`Auto-calculated: ${newTotalPieces} pcs = ${boxes} Box`);
-                let next = prev.map((r) =>
-                  r.id === existing.id
-                    ? {
-                        ...r,
-                        unit: "box" as const,
-                        packMultiplier: totalPcsInBox,
-                        rate: Math.round(boxRate * 100) / 100,
-                        quantity: boxes,
-                      }
-                    : r
-                );
-                if (options?.clearRowId && options.clearRowId !== existing.id) {
-                  next = next.map((r) => (r.id === options.clearRowId ? { ...newRow(), id: r.id } : r));
-                }
-                return next;
-              }
-              if (hasPacketTier && newTotalPieces >= piecesPerPkt && newTotalPieces % piecesPerPkt === 0) {
-                const pkts = newTotalPieces / piecesPerPkt;
-                const pktRate = Number(existing.packetSellingPrice) || (baseRate * piecesPerPkt);
-                toast.info(`Auto-calculated: ${newTotalPieces} pcs = ${pkts} Packet`);
-                let next = prev.map((r) =>
-                  r.id === existing.id
-                    ? {
-                        ...r,
-                        unit: "pkt" as const,
-                        packMultiplier: piecesPerPkt,
-                        rate: Math.round(pktRate * 100) / 100,
-                        quantity: pkts,
-                      }
-                    : r
-                );
-                if (options?.clearRowId && options.clearRowId !== existing.id) {
-                  next = next.map((r) => (r.id === options.clearRowId ? { ...newRow(), id: r.id } : r));
-                }
-                return next;
-              }
-            }
-
-            let next = prev.map((r) =>
-              r.id === existing.id ? { ...r, quantity: r.quantity + multiplier } : r
-            );
-            if (options?.clearRowId && options.clearRowId !== existing.id) {
-              next = next.map((r) =>
-                r.id === options.clearRowId
-                  ? { ...newRow(), id: r.id }
-                  : r
-              );
-            }
-            return next;
-          }
-
-          const filled: Omit<InvoiceRow, "id"> = {
-            productId: product.id,
-            name: product.name,
-            hsn: product.hsn_code ?? "",
-            unit,
-            packMultiplier,
-            piecesPerPacket: piecesPerPkt,
-            packetsPerBox: pktsPerBox,
-            packetSellingPrice: product.packet_selling_price ?? null,
-            boxSellingPrice: product.box_selling_price ?? null,
-            baseRate,
-            quantity: multiplier,
-            rate,
-            discountPercent: Number(product.discount_percent ?? 0),
-            gstPercentage: Number(product.gst_percentage ?? 0),
-            barcode,
-            lotId,
-          };
-
-          const targetId =
-            options?.clearRowId && prev.some((r) => r.id === options.clearRowId && !r.productId)
-              ? options.clearRowId
-              : prev.find((r) => !r.productId)?.id;
-
-          affectedRowId = targetId ?? fallbackNewRow.id;
-
-          let next = targetId
-            ? prev.map((r) => (r.id === targetId ? { ...r, ...filled } : r))
-            : [...prev, { ...fallbackNewRow, ...filled }];
-
-          if (next.every((r) => r.productId)) next = [...next, newRow()];
-          return next;
+        return addResolvedProductToRows(matches[0], null, {
+          multiplier,
+          targetUnit,
+          clearRowId: options?.clearRowId,
+          keepScanFocus: options?.keepScanFocus,
         });
-
-        queueMicrotask(() => {
-          if (affectedRowId) markLastScannedRow(affectedRowId);
-        });
-
-        const unitSuffix = unit === "pcs" ? "" : ` [${unit.toUpperCase()}]`;
-        toast.success(`Added: ${product.name}${unitSuffix}`, { id: "pos-scan-added" });
-        setShowSuggest(false);
-        setSuggestions([]);
-        setScanCode("");
-        if (options?.keepScanFocus) {
-          requestAnimationFrame(() => scanInputRef.current?.focus());
-        }
-        return true;
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Barcode lookup failed");
+        toast.error(e instanceof Error ? e.message : "Product lookup failed");
         return false;
       }
     },
-    [markLastScannedRow]
+    [addResolvedProductToRows]
   );
+
+  // Live product name autocomplete on the top Barcode / Product Name input
+  useEffect(() => {
+    const raw = scanCode.trim();
+    if (!raw) {
+      setScanResults([]);
+      setShowScanSuggest(false);
+      setScanSearching(false);
+      return;
+    }
+    const starMatch = raw.match(/^(\d+)([pkb])?\s*\*\s*(.*)$/i);
+    const searchTerm = (starMatch ? starMatch[3] : raw).trim();
+    if (searchTerm.length < 2) {
+      setScanResults([]);
+      setShowScanSuggest(false);
+      setScanSearching(false);
+      return;
+    }
+
+    const seq = ++scanSearchSeqRef.current;
+    // Wait slightly longer for long pure-numeric strings so instant barcode scanner Enter fires without extra query
+    const looksLikeBarcode = /^\d{7,}$/.test(searchTerm);
+    const delay = looksLikeBarcode ? 340 : 170;
+
+    const timer = window.setTimeout(() => {
+      setScanSearching(true);
+      inventoryService
+        .listProducts({ search: searchTerm })
+        .then((res) => {
+          if (scanSearchSeqRef.current !== seq) return;
+          const sliced = res.slice(0, 12);
+          setScanResults(sliced);
+          setScanSuggestIndex(0);
+          setShowScanSuggest(true);
+        })
+        .catch(() => {
+          if (scanSearchSeqRef.current === seq) {
+            setScanResults([]);
+          }
+        })
+        .finally(() => {
+          if (scanSearchSeqRef.current === seq) {
+            setScanSearching(false);
+          }
+        });
+    }, delay);
+
+    return () => window.clearTimeout(timer);
+  }, [scanCode]);
+
+  // Close top search dropdown on outside click
+  useEffect(() => {
+    if (!showScanSuggest) return;
+    const onDown = (e: MouseEvent) => {
+      if (scanContainerRef.current && !scanContainerRef.current.contains(e.target as Node)) {
+        setShowScanSuggest(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showScanSuggest]);
+
+  const updateRowSuggestPos = useCallback((rowId: string) => {
+    const el = itemInputRefs.current[rowId];
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setRowSuggestPos({
+      top: Math.min(rect.bottom + 2, window.innerHeight - 250),
+      left: rect.left,
+      width: Math.min(Math.max(rect.width, 320), window.innerWidth - rect.left - 16),
+    });
+  }, []);
 
   const searchItems = async (rowId: string, query: string) => {
     updateRow(rowId, { name: query, productId: null });
@@ -874,6 +1144,7 @@ export function PosInvoiceBilling() {
     if (!searchTerm) {
       setSuggestions([]);
       setShowSuggest(false);
+      setRowSuggestPos(null);
       return;
     }
     const starMatch = searchTerm.match(/^(\d+)([pkb])?\s*\*\s*(.+)$/i);
@@ -883,12 +1154,15 @@ export function PosInvoiceBilling() {
     if (!searchTerm) {
       setSuggestions([]);
       setShowSuggest(false);
+      setRowSuggestPos(null);
       return;
     }
+    updateRowSuggestPos(rowId);
     const products = await inventoryService.listProducts({ search: searchTerm });
     setSuggestions(products.slice(0, 12));
     setSuggestIndex(0);
     setShowSuggest(true);
+    requestAnimationFrame(() => updateRowSuggestPos(rowId));
   };
 
   const toCartLines = (): PosCartLine[] =>
@@ -1315,8 +1589,12 @@ export function PosInvoiceBilling() {
     null;
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-sm">
-      <header className="flex flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-2 text-white">
+    <div
+      className={`flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-sm ${
+        lastSale ? "lg:min-h-[calc(100dvh-7.6rem)]" : "lg:h-[calc(100dvh-7.6rem)]"
+      }`}
+    >
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-1.5 text-white">
         <div className="flex items-center gap-3">
           <div>
             <h1 className="text-base sm:text-lg font-semibold tracking-wide">Sales Invoice</h1>
@@ -1408,68 +1686,235 @@ export function PosInvoiceBilling() {
         </div>
       </header>
 
-      <div className="grid gap-2.5 border-b bg-slate-50 px-3 sm:px-4 py-2 sm:grid-cols-2 lg:grid-cols-4">
-        <label className="text-xs font-medium text-slate-600 sm:col-span-2">
-          Barcode / scanner gun
-          <div className="mt-1 flex flex-col sm:flex-row gap-2">
-            <input
-              ref={scanInputRef}
-              value={scanCode}
-              onChange={(e) => setScanCode(e.target.value)}
-              onKeyDown={(e) => {
-                const rawVal = scanCode.trim() || e.currentTarget.value.trim();
-                if (!rawVal && lastScannedRow) {
-                  if (e.key === "+" || e.key === "=") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const step = lastScannedRow.isLoose ? 0.25 : 1;
-                    const nextQty = lastScannedRow.isLoose
-                      ? Math.round(((lastScannedRow.quantity || 0) + step) * 1000) / 1000
-                      : (lastScannedRow.quantity || 0) + step;
-                    updateRow(lastScannedRow.id, { quantity: nextQty });
-                    toast.success(`${lastScannedRow.name} Qty: ${nextQty}`, { id: "pos-quick-qty" });
+      <div className="grid shrink-0 gap-2 border-b bg-slate-50 px-3 sm:px-4 py-1.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
+        <div ref={scanContainerRef} className="relative text-xs font-medium text-slate-600 sm:col-span-2 lg:col-span-5">
+          <div className="flex items-center justify-between">
+            <span>Barcode or Product Name (F2)</span>
+            <span className="hidden sm:inline text-[10px] font-normal text-slate-400">
+              Tip: type name or <code className="font-mono text-slate-500">5*name</code>
+            </span>
+          </div>
+          <div className="mt-0.5 flex flex-col sm:flex-row gap-1.5">
+            <div className="relative w-full sm:flex-1">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                ref={scanInputRef}
+                value={scanCode}
+                onFocus={() => {
+                  if (scanResults.length > 0 && scanCode.trim()) setShowScanSuggest(true);
+                }}
+                onChange={(e) => setScanCode(e.target.value)}
+                onKeyDown={(e) => {
+                  const rawVal = scanCode.trim() || e.currentTarget.value.trim();
+
+                  if (showScanSuggest && scanResults.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setScanSuggestIndex((i) => Math.min(scanResults.length - 1, i + 1));
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setScanSuggestIndex((i) => Math.max(0, i - 1));
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setShowScanSuggest(false);
+                      return;
+                    }
+                  }
+
+                  if (!rawVal && lastScannedRow) {
+                    if (e.key === "+" || e.key === "=") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const step = lastScannedRow.isLoose ? 0.25 : 1;
+                      const nextQty = lastScannedRow.isLoose
+                        ? Math.round(((lastScannedRow.quantity || 0) + step) * 1000) / 1000
+                        : (lastScannedRow.quantity || 0) + step;
+                      updateRow(lastScannedRow.id, { quantity: nextQty });
+                      toast.success(`${lastScannedRow.name} Qty: ${nextQty}`, { id: "pos-quick-qty" });
+                      return;
+                    }
+                    if (e.key === "-") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const minQty = lastScannedRow.isLoose ? 0.25 : 1;
+                      const step = lastScannedRow.isLoose ? 0.25 : 1;
+                      const nextQty = lastScannedRow.isLoose
+                        ? Math.max(minQty, Math.round(((lastScannedRow.quantity || 1) - step) * 1000) / 1000)
+                        : Math.max(minQty, (lastScannedRow.quantity || 1) - step);
+                      updateRow(lastScannedRow.id, { quantity: nextQty });
+                      toast.success(`${lastScannedRow.name} Qty: ${nextQty}`, { id: "pos-quick-qty" });
+                      return;
+                    }
+                    if (e.key === "*") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setActiveRowId(lastScannedRow.id);
+                      qtyReturnToScanRef.current = true;
+                      requestAnimationFrame(() => focusCell(`qty-${lastScannedRow.id}`));
+                      return;
+                    }
+                  }
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (rawVal) {
+                    const starMatch = rawVal.match(/^(\d+)([pkb])?\s*\*\s*(.+)$/i);
+                    const queryOnly = (starMatch ? starMatch[3] : rawVal).trim();
+                    const picked =
+                      showScanSuggest && scanResults.length > 0 && !/^\d{6,}$/.test(queryOnly)
+                        ? scanResults[scanSuggestIndex]
+                        : null;
+
+                    if (picked) {
+                      let mult = 1;
+                      let tUnit: "pcs" | "pkt" | "box" | undefined;
+                      if (starMatch) {
+                        mult = parseInt(starMatch[1], 10) || 1;
+                        const u = starMatch[2]?.toLowerCase();
+                        if (u === "p") tUnit = "pcs";
+                        else if (u === "k") tUnit = "pkt";
+                        else if (u === "b") tUnit = "box";
+                      }
+                      addResolvedProductToRows(picked, null, {
+                        multiplier: mult,
+                        targetUnit: tUnit,
+                        keepScanFocus: true,
+                      });
+                      return;
+                    }
+
+                    void addProductFromScan(rawVal, {
+                      keepScanFocus: true,
+                      promptPickOnMultiple: true,
+                    });
                     return;
                   }
-                  if (e.key === "-") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const minQty = lastScannedRow.isLoose ? 0.25 : 1;
-                    const step = lastScannedRow.isLoose ? 0.25 : 1;
-                    const nextQty = lastScannedRow.isLoose
-                      ? Math.max(minQty, Math.round(((lastScannedRow.quantity || 1) - step) * 1000) / 1000)
-                      : Math.max(minQty, (lastScannedRow.quantity || 1) - step);
-                    updateRow(lastScannedRow.id, { quantity: nextQty });
-                    toast.success(`${lastScannedRow.name} Qty: ${nextQty}`, { id: "pos-quick-qty" });
-                    return;
-                  }
-                  if (e.key === "*") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setActiveRowId(lastScannedRow.id);
-                    qtyReturnToScanRef.current = true;
-                    requestAnimationFrame(() => focusCell(`qty-${lastScannedRow.id}`));
-                    return;
-                  }
-                }
-                if (e.key !== "Enter") return;
-                e.preventDefault();
-                e.stopPropagation();
-                if (rawVal) {
-                  setScanCode("");
-                  void addProductFromScan(rawVal, { keepScanFocus: true });
-                  return;
-                }
-                if (filledLines.length) promptCheckoutRef.current();
-              }}
-              placeholder="Scan barcode, or press +/-/* for last item qty..."
-              className="h-9 w-full sm:flex-1 rounded border border-slate-300 bg-white px-2 font-mono text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
-            />
-            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none whitespace-nowrap">
+                  if (filledLines.length) promptCheckoutRef.current();
+                }}
+                placeholder="Scan barcode OR search product by name..."
+                className="h-8 w-full rounded border border-slate-300 bg-white pl-7 pr-7 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+              />
+              {scanCode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScanCode("");
+                    setScanResults([]);
+                    setShowScanSuggest(false);
+                    scanInputRef.current?.focus();
+                  }}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  title="Clear search"
+                  aria-label="Clear search"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {showScanSuggest && scanCode.trim().length >= 2 && (
+                <div className="absolute left-0 top-full z-50 mt-1 w-full min-w-[20rem] sm:min-w-[28rem] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+                  <div className="flex items-center justify-between border-b bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-500">
+                    <span>
+                      {scanSearching
+                        ? "Searching products..."
+                        : scanResults.length > 0
+                        ? `${scanResults.length} matching item${scanResults.length === 1 ? "" : "s"}`
+                        : "No matches"}
+                    </span>
+                    <span className="font-normal text-slate-400">↑/↓ select · Enter add · Esc close</span>
+                  </div>
+                  {!scanSearching && scanResults.length === 0 ? (
+                    <div className="px-3 py-3 text-xs text-slate-500">
+                      No product found matching &ldquo;{scanCode.trim()}&rdquo;. Check spelling or try another word.
+                    </div>
+                  ) : (
+                  <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {scanResults.map((p, i) => {
+                      const outOfStock = Number(p.stock) <= 0;
+                      const isLooseItem = Boolean(
+                        p.is_loose || p.unit?.toLowerCase() === "kg" || p.unit?.toLowerCase() === "loose"
+                      );
+                      return (
+                        <li key={p.id}>
+                          <button
+                            id={`pos-scan-opt-${i}`}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onMouseEnter={() => setScanSuggestIndex(i)}
+                            onClick={() => {
+                              const starMatch = scanCode.trim().match(/^(\d+)([pkb])?\s*\*\s*(.+)$/i);
+                              let mult = 1;
+                              let tUnit: "pcs" | "pkt" | "box" | undefined;
+                              if (starMatch) {
+                                mult = parseInt(starMatch[1], 10) || 1;
+                                const u = starMatch[2]?.toLowerCase();
+                                if (u === "p") tUnit = "pcs";
+                                else if (u === "k") tUnit = "pkt";
+                                else if (u === "b") tUnit = "box";
+                              }
+                              addResolvedProductToRows(p, null, {
+                                multiplier: mult,
+                                targetUnit: tUnit,
+                                keepScanFocus: true,
+                              });
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition ${
+                              i === scanSuggestIndex ? "bg-amber-50" : "hover:bg-slate-50"
+                            } ${outOfStock ? "opacity-55" : ""}`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-sm font-semibold text-slate-900">
+                                  {p.name}
+                                </span>
+                                {isLooseItem && (
+                                  <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                                    Loose
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                                {p.barcode && <span className="font-mono">#{p.barcode}</span>}
+                                {p.brand && <span>· {p.brand}</span>}
+                                <span
+                                  className={`font-semibold ${
+                                    outOfStock ? "text-rose-600" : "text-emerald-700"
+                                  }`}
+                                >
+                                  · {outOfStock ? "Out of stock" : `Stock: ${p.stock} ${p.unit || "pcs"}`}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <p className="text-sm font-bold text-[#1a365d]">
+                                {formatPrice(p.selling_price ?? p.price)}
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                {isLooseItem ? "per kg" : `per ${p.unit || "pc"}`}
+                              </p>
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto scrollbar-none whitespace-nowrap">
               <Button
                 type="button"
                 size="sm"
                 variant={showCameraScan ? "primary" : "outline"}
-                className="shrink-0 px-2 sm:px-3 text-xs"
+                className="h-8 shrink-0 px-2 text-xs"
                 onClick={() => setShowCameraScan((s) => !s)}
               >
                 <ScanBarcode className="mr-1 h-3.5 w-3.5" />
@@ -1479,7 +1924,7 @@ export function PosInvoiceBilling() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="shrink-0 border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100 font-semibold text-xs gap-1 px-2 sm:px-3"
+                className="h-8 shrink-0 border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100 font-semibold text-xs gap-1 px-2"
                 onClick={() => {
                   setProductLookupTab("details");
                   setShowProductLookup(true);
@@ -1487,13 +1932,13 @@ export function PosInvoiceBilling() {
                 title="Product Details & Pricing Check (F3)"
               >
                 <Tag className="h-3.5 w-3.5 text-blue-600" />
-                <span>Details <span className="hidden sm:inline">(F3)</span></span>
+                <span>Details</span>
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="shrink-0 border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 font-semibold text-xs gap-1 px-2 sm:px-3"
+                className="h-8 shrink-0 border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 font-semibold text-xs gap-1 px-2"
                 onClick={() => {
                   setProductLookupTab("weight");
                   setShowProductLookup(true);
@@ -1501,12 +1946,12 @@ export function PosInvoiceBilling() {
                 title="Weigh loose item & scale calculation (F7)"
               >
                 <Scale className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Weight <span className="hidden sm:inline">(F7)</span></span>
+                <span>Weight</span>
               </Button>
             </div>
           </div>
-        </label>
-        <label className="text-xs font-medium text-slate-600">
+        </div>
+        <label className="text-xs font-medium text-slate-600 lg:col-span-2">
           Party / Customer
           <input
             value={customerName}
@@ -1516,10 +1961,10 @@ export function PosInvoiceBilling() {
             }}
             onBlur={() => void lookupCustomer()}
             placeholder="Name"
-            className="mt-1 h-9 w-full rounded border border-slate-300 bg-white px-2 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+            className="mt-0.5 h-8 w-full rounded border border-slate-300 bg-white px-2 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
           />
         </label>
-        <label className="text-xs font-medium text-slate-600">
+        <label className="text-xs font-medium text-slate-600 lg:col-span-2">
           Mobile
           <input
             value={customerMobile}
@@ -1529,16 +1974,16 @@ export function PosInvoiceBilling() {
             }}
             onBlur={() => void lookupCustomer()}
             placeholder="10-digit mobile"
-            className="mt-1 h-9 w-full rounded border border-slate-300 bg-white px-2 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+            className="mt-0.5 h-8 w-full rounded border border-slate-300 bg-white px-2 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
           />
         </label>
-        <label className="text-xs font-medium text-slate-600">
+        <label className="text-xs font-medium text-slate-600 lg:col-span-3">
           Narration
           <input
             value={billNotes}
             onChange={(e) => setBillNotes(e.target.value)}
             placeholder="Optional notes"
-            className="mt-1 h-9 w-full rounded border border-slate-300 bg-white px-2 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+            className="mt-0.5 h-8 w-full rounded border border-slate-300 bg-white px-2 text-sm focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
           />
         </label>
       </div>
@@ -1667,7 +2112,13 @@ export function PosInvoiceBilling() {
         </div>
       )}
 
-      <div className="min-h-[300px] sm:min-h-[360px] lg:min-h-[400px] max-h-[58vh] flex-1 overflow-auto">
+      <div
+        ref={tableWrapRef}
+        onScroll={() => {
+          if (showSuggest && activeRowId) updateRowSuggestPos(activeRowId);
+        }}
+        className="min-h-[160px] flex-1 overflow-auto"
+      >
         <table className="w-full min-w-[720px] border-collapse text-sm">
           <thead className="sticky top-0 z-10 bg-[#2c5282] text-white">
             <tr className="text-left text-[11px] uppercase tracking-wide">
@@ -1685,31 +2136,48 @@ export function PosInvoiceBilling() {
           <tbody>
             {rows.map((row, idx) => (
               <tr
+                id={`invoice-row-${row.id}`}
                 key={row.id}
                 className={`border-b border-slate-200 ${
                   activeRowId === row.id ? "bg-amber-50/80" : idx % 2 ? "bg-slate-50" : "bg-white"
                 }`}
               >
                 <td className="px-2 py-0.5 text-center text-slate-500">{idx + 1}</td>
-                <td className="relative px-0 py-0.5">
+                <td className="px-0 py-0.5">
                   <input
                     ref={(el) => {
                       itemInputRefs.current[row.id] = el;
                     }}
                     value={row.name}
-                    placeholder="Type to search item..."
-                    onFocus={() => setActiveRowId(row.id)}
+                    placeholder="Or search item here..."
+                    onFocus={() => {
+                      setActiveRowId(row.id);
+                      if (suggestions.length > 0 && row.name.trim() && !row.productId) {
+                        updateRowSuggestPos(row.id);
+                      }
+                    }}
+                    onBlur={() => {
+                      setTimeout(() => setShowSuggest(false), 120);
+                    }}
                     onChange={(e) => void searchItems(row.id, e.target.value)}
                     onKeyDown={(e) => handleItemKey(row, e)}
                     className={cellClass()}
                   />
-                  {showSuggest && activeRowId === row.id && suggestions.length > 0 && (
-                    <ul className="absolute left-0 top-full z-20 max-h-56 w-[min(28rem,70vw)] overflow-auto rounded border bg-white shadow-lg">
+                  {showSuggest && activeRowId === row.id && suggestions.length > 0 && rowSuggestPos && (
+                    <ul
+                      style={{
+                        top: rowSuggestPos.top,
+                        left: rowSuggestPos.left,
+                        width: rowSuggestPos.width,
+                      }}
+                      className="fixed z-50 max-h-60 overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xl divide-y divide-slate-100"
+                    >
                       {suggestions.map((p, i) => (
                         <li key={p.id}>
                           <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
+                            onMouseEnter={() => setSuggestIndex(i)}
                             onClick={() => {
                               applyProduct(row.id, p);
                               requestAnimationFrame(() =>
@@ -1720,7 +2188,7 @@ export function PosInvoiceBilling() {
                               i === suggestIndex ? "bg-amber-100" : "hover:bg-slate-50"
                             }`}
                           >
-                            <span className="truncate font-medium">{p.name}</span>
+                            <span className="truncate font-medium text-slate-900">{p.name}</span>
                             <span className="ml-2 shrink-0 text-xs text-slate-500">
                               {formatPrice(p.selling_price ?? p.price)} · {p.stock}{" "}
                               {p.unit ?? ""}
@@ -1837,7 +2305,11 @@ export function PosInvoiceBilling() {
                     value={row.rate}
                     onFocus={() => setActiveRowId(row.id)}
                     onChange={(e) =>
-                      updateRow(row.id, { rate: Number(e.target.value) || 0 })
+                      updateRow(row.id, {
+                        rate: Number(e.target.value) || 0,
+                        manualRateOverride: true,
+                        isCustomerPrice: false,
+                      })
                     }
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -1852,6 +2324,13 @@ export function PosInvoiceBilling() {
                     }}
                     className={cellClass("text-right font-medium")}
                   />
+                  {row.isCustomerPrice && (
+                    <div className="px-1.5 text-right leading-none">
+                      <span className="inline-block rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800">
+                        Party Rate
+                      </span>
+                    </div>
+                  )}
                 </td>
                 <td className="px-0 py-0.5">
                   <input
@@ -1901,8 +2380,8 @@ export function PosInvoiceBilling() {
         </table>
       </div>
 
-      <div className="grid gap-4 border-t bg-slate-50 p-4 lg:grid-cols-[1fr_20rem]">
-        <div className="space-y-3">
+      <div className="grid shrink-0 gap-3 border-t bg-slate-50 px-3 py-2.5 sm:px-4 lg:grid-cols-[1fr_22rem]">
+        <div className="space-y-2">
           <div>
             <p className="mb-1 text-[11px] font-semibold uppercase text-slate-500">
               Mode of payment
@@ -1990,10 +2469,16 @@ export function PosInvoiceBilling() {
           )}
         </div>
 
-        <div className="rounded-lg border bg-white p-3 text-sm">
-          <div className="flex justify-between py-0.5">
-            <span className="text-slate-600">Taxable / Subtotal</span>
-            <span className="tabular-nums">{grossSubtotal.toFixed(2)}</span>
+        <div className="rounded-lg border bg-white p-2.5 text-xs sm:text-sm">
+          <div className="grid grid-cols-2 gap-x-4 text-xs">
+            <div className="flex justify-between py-0.5">
+              <span className="text-slate-600">Subtotal</span>
+              <span className="tabular-nums font-medium">{grossSubtotal.toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between py-0.5 text-slate-500">
+              <span>GST (incl.)</span>
+              <span className="tabular-nums">{gstTotal.toFixed(2)}</span>
+            </div>
           </div>
           {totalItemDiscount > 0 && (
             <div className="flex justify-between py-0.5 text-xs font-medium text-emerald-700">
@@ -2001,10 +2486,6 @@ export function PosInvoiceBilling() {
               <span className="tabular-nums">- {formatPrice(totalItemDiscount)}</span>
             </div>
           )}
-          <div className="flex justify-between py-0.5 text-slate-500">
-            <span>GST (incl.)</span>
-            <span className="tabular-nums">{gstTotal.toFixed(2)}</span>
-          </div>
           {loyaltyEnabled && selectedCustomer && selectedCustomer.loyalty_points > 0 && (
             <div className="my-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2 text-xs">
               <div className="flex items-center justify-between text-amber-900 font-medium">
@@ -2055,45 +2536,47 @@ export function PosInvoiceBilling() {
               )}
             </div>
           )}
-          <label className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-slate-600 font-medium">Bill discount</span>
-            <input
-              type="number"
-              min={0}
-              placeholder="0"
-              value={discount || ""}
-              onChange={(e) => setDiscount(Number(e.target.value) || 0)}
-              className="h-8 w-28 rounded border border-slate-300 px-2 text-right text-sm font-semibold text-green-700 focus:border-amber-400 focus:outline-none"
-            />
-          </label>
+          <div className="mt-1.5 grid grid-cols-2 items-center gap-2 border-t pt-1.5 text-xs">
+            <label className="flex items-center justify-between gap-1.5">
+              <span className="text-slate-600 font-medium">Discount</span>
+              <input
+                type="number"
+                min={0}
+                placeholder="0"
+                value={discount || ""}
+                onChange={(e) => setDiscount(Number(e.target.value) || 0)}
+                className="h-7 w-20 rounded border border-slate-300 px-1.5 text-right text-xs font-semibold text-green-700 focus:border-amber-400 focus:outline-none"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-1 text-slate-600">
+              <label className="flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  id="invoice-round-off"
+                  checked={roundOff}
+                  onChange={(e) => setRoundOff(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-green-700 focus:ring-green-600"
+                />
+                <span>Round Off</span>
+              </label>
+              {roundOff && (
+                <span className="font-semibold tabular-nums text-slate-600">
+                  {roundOffAmount >= 0 ? `+${formatPrice(roundOffAmount)}` : `- ${formatPrice(Math.abs(roundOffAmount))}`}
+                </span>
+              )}
+            </div>
+          </div>
           {totalAllDiscounts > 0 && (
-            <div className="flex justify-between py-0.5 text-xs font-semibold text-green-600">
+            <div className="flex justify-between py-0.5 text-[11px] font-semibold text-green-600">
               <span>Total Savings</span>
               <span className="tabular-nums">- {formatPrice(totalAllDiscounts)}</span>
             </div>
           )}
-          <div className="mt-2 flex items-center justify-between border-t pt-2 text-xs text-slate-600">
-            <label className="flex items-center gap-1.5 cursor-pointer select-none font-medium text-slate-700">
-              <input
-                type="checkbox"
-                id="invoice-round-off"
-                checked={roundOff}
-                onChange={(e) => setRoundOff(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-slate-300 text-green-700 focus:ring-green-600"
-              />
-              <span>Round Off</span>
-            </label>
-            {roundOff && (
-              <span className="font-semibold tabular-nums text-slate-600">
-                {roundOffAmount >= 0 ? `+${formatPrice(roundOffAmount)}` : `- ${formatPrice(Math.abs(roundOffAmount))}`}
-              </span>
-            )}
-          </div>
-          <div className="mt-1 flex justify-between border-t border-slate-200 pt-1 text-base font-bold text-[#1a365d]">
+          <div className="mt-1.5 flex justify-between border-t border-slate-200 pt-1 text-base font-extrabold text-[#1a365d]">
             <span>Grand Total</span>
             <span className="tabular-nums">{formatPrice(total)}</span>
           </div>
-          <div className="mt-1 flex justify-between text-xs font-medium text-slate-600">
+          <div className="flex justify-between text-[11px] font-medium text-slate-600">
             <span>Total Items: {filledLines.length}</span>
             <span className="tabular-nums">
               Total Qty:{" "}
@@ -2102,21 +2585,23 @@ export function PosInvoiceBilling() {
               ) / 1000}
             </span>
           </div>
-          <label className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-slate-600">Received</span>
-            <input
-              type="number"
-              min={0}
-              value={received || ""}
-              onChange={(e) => setReceived(Number(e.target.value) || 0)}
-              className="h-8 w-28 rounded border px-2 text-right text-sm focus:border-amber-400 focus:outline-none"
-            />
-          </label>
-          <div className="mt-1 flex justify-between text-sm">
-            <span className="text-slate-600">{balance >= 0 ? "Change" : "Balance due"}</span>
-            <span className={`font-semibold tabular-nums ${balance < 0 ? "text-red-600" : ""}`}>
-              {formatPrice(Math.abs(balance))}
-            </span>
+          <div className="mt-1.5 grid grid-cols-2 items-center gap-2 border-t pt-1.5 text-xs">
+            <label className="flex items-center justify-between gap-1">
+              <span className="text-slate-600">Received</span>
+              <input
+                type="number"
+                min={0}
+                value={received || ""}
+                onChange={(e) => setReceived(Number(e.target.value) || 0)}
+                className="h-7 w-20 rounded border px-1.5 text-right text-xs focus:border-amber-400 focus:outline-none"
+              />
+            </label>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-600">{balance >= 0 ? "Change" : "Due"}</span>
+              <span className={`font-bold tabular-nums ${balance < 0 ? "text-red-600" : ""}`}>
+                {formatPrice(Math.abs(balance))}
+              </span>
+            </div>
           </div>
           {selectedCustomer && total > 0 && (
             <p className="mt-2 text-[11px] text-slate-500">
@@ -2417,11 +2902,19 @@ export function PosInvoiceBilling() {
                 : prev.find((r) => !r.productId)?.id;
             affectedLooseId = targetId ?? fallbackLoose.id;
 
+            const looseUnit = res.unit || product.unit || "kg";
+            const savedLoosePartyRate = customerPriceService.lookupRate(
+              customerPricesMapRef.current,
+              product.id,
+              looseUnit
+            );
+            const finalLooseRate = savedLoosePartyRate !== null ? savedLoosePartyRate : res.rate;
+
             const filled: Omit<InvoiceRow, "id"> = {
               productId: product.id ?? null,
               name: product.name,
               hsn: product.hsn_code ?? "",
-              unit: res.unit || product.unit || "kg",
+              unit: looseUnit,
               packMultiplier: 1,
               piecesPerPacket: 1,
               packetsPerBox: 1,
@@ -2429,7 +2922,9 @@ export function PosInvoiceBilling() {
               boxSellingPrice: null,
               baseRate: res.rate,
               quantity: res.weightInKg,
-              rate: res.rate,
+              rate: finalLooseRate,
+              isCustomerPrice: savedLoosePartyRate !== null,
+              manualRateOverride: false,
               discountPercent: Number(product.discount_percent ?? 0),
               gstPercentage: Number(product.gst_percentage ?? 0),
               barcode: lot?.barcode ?? product.barcode ?? null,

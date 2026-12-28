@@ -16,7 +16,7 @@ import { Modal } from "@/components/admin/modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormField, SelectField } from "@/components/admin/form-field";
-import { posService, inventoryService } from "@/services/erp";
+import { posService, inventoryService, customerPriceService } from "@/services/erp";
 import { useStoreSettings } from "@/hooks/use-store-settings";
 import { printAgencyGstInvoice } from "@/utils/agency-invoice-print";
 import { lineItemInclusiveGst } from "@/utils/gst";
@@ -261,6 +261,25 @@ export function EditBillModal({
       });
 
       toast.success(`Bill #${updated.bill_number} updated successfully!`);
+
+      if (updated.customer_id) {
+        void customerPriceService.saveFromPosSale({
+          customerId: updated.customer_id,
+          saleId: updated.id,
+          isCreditSale: updated.payment_method === "credit",
+          lines: items.map((it) => ({
+            productId: it.productId,
+            lotId: it.lotId ?? null,
+            name: it.productName,
+            barcode: it.barcode,
+            rate: it.rate,
+            unit: it.unit || "pcs",
+            packMultiplier: it.packMultiplier || 1,
+            gstPercentage: it.gstPercentage,
+            quantity: it.quantity,
+          })),
+        });
+      }
 
       if (andPrint) {
         printAgencyGstInvoice(updated, { settings });

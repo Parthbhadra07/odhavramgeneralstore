@@ -32,7 +32,13 @@ import {
   type LooseModalLot,
 } from "@/components/erp/pos-loose-weight-modal";
 import { OfflineStatusBanner } from "@/components/erp/offline-status-banner";
-import { customerService, inventoryService, posService, settingsService } from "@/services/erp";
+import {
+  customerService,
+  customerPriceService,
+  inventoryService,
+  posService,
+  settingsService,
+} from "@/services/erp";
 import { useStoreSettings } from "@/hooks/use-store-settings";
 import { useAuth } from "@/hooks/use-auth";
 import type { Customer, ErpProduct, PosCartLine, PosSale } from "@/types/erp";
@@ -97,6 +103,7 @@ export function PosQuickBilling() {
   const [searchSelectIndex, setSearchSelectIndex] = useState(0);
   const [searchLoading, setSearchLoading] = useState(false);
   const [showProductPicker, setShowProductPicker] = useState(false);
+  const customerPricesMapRef = useRef<Map<string, number>>(new Map());
   const [looseModalItem, setLooseModalItem] = useState<{
     product: LooseModalProduct;
     lot?: LooseModalLot;
@@ -133,6 +140,66 @@ export function PosQuickBilling() {
     focusField("pos-quick-search", 150);
   }, []);
 
+  // Load remembered prices whenever customer is linked or cleared
+  useEffect(() => {
+    const custId = selectedCustomer?.id;
+    if (!custId) {
+      customerPricesMapRef.current = new Map();
+      setCart((prev) =>
+        prev.map((l) => {
+          const item = l as PosCartLine & {
+            baseRate?: number;
+            isCustomerPrice?: boolean;
+            manualRateOverride?: boolean;
+          };
+          if (!item.isCustomerPrice || item.manualRateOverride) return l;
+          const base = Number(item.baseRate ?? l.rate);
+          let fallback = base;
+          if (l.unit === "pkt") {
+            const pcs = Number(l.piecesPerPacket) > 1 ? Number(l.piecesPerPacket) : 1;
+            fallback = Number(l.packetSellingPrice) || base * pcs;
+          } else if (l.unit === "box") {
+            const pcs = Number(l.piecesPerPacket) > 1 ? Number(l.piecesPerPacket) : 1;
+            const pkts = Number(l.packetsPerBox) || 1;
+            fallback = Number(l.boxSellingPrice) || base * pcs * pkts;
+          }
+          return { ...l, rate: Math.round(fallback * 100) / 100, isCustomerPrice: false };
+        })
+      );
+      return;
+    }
+
+    let active = true;
+    customerPriceService
+      .getCustomerPricesMap(custId)
+      .then((priceMap) => {
+        if (!active) return;
+        customerPricesMapRef.current = priceMap;
+        if (priceMap.size === 0) return;
+        let updatedCount = 0;
+        setCart((prev) =>
+          prev.map((l) => {
+            const item = l as PosCartLine & { manualRateOverride?: boolean };
+            if (item.manualRateOverride) return l;
+            const saved = customerPriceService.lookupRate(priceMap, l.productId, l.unit);
+            if (saved === null || Math.abs(saved - l.rate) < 0.001) return l;
+            updatedCount += 1;
+            return { ...l, rate: saved, isCustomerPrice: true };
+          })
+        );
+        if (updatedCount > 0) {
+          toast.info(`Applied saved party rate for ${selectedCustomer.name}`, {
+            id: "quick-pos-party-rate",
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCustomer?.id, selectedCustomer?.name]);
+
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -147,14 +214,16 @@ export function PosQuickBilling() {
         const targetLine = cart[activeIdx];
         const lineKey = cartLineKey(targetLine);
 
-        if (e.altKey && (e.key === "p" || e.key === "P" || e.key === "1")) {
+        if (e.altKey && (e.key === "p" || e.key === "P")) {
           e.preventDefault();
+          e.stopPropagation();
           setLineUnit(lineKey, "pcs");
           toast.info(`Switched to Pcs (1 pc): ${targetLine.name}`);
           return;
         }
-        if (e.altKey && (e.key === "k" || e.key === "K" || e.key === "2")) {
+        if (e.altKey && (e.key === "k" || e.key === "K")) {
           e.preventDefault();
+          e.stopPropagation();
           const hasPkt = (Number(targetLine.piecesPerPacket) || 0) > 1;
           if (!hasPkt) {
             toast.error("This product has no packet tier (Direct Pcs → Box)");
@@ -164,8 +233,9 @@ export function PosQuickBilling() {
           toast.info(`Switched to Packet (${targetLine.piecesPerPacket} pcs): ${targetLine.name}`);
           return;
         }
-        if (e.altKey && (e.key === "b" || e.key === "B" || e.key === "3")) {
+        if (e.altKey && (e.key === "b" || e.key === "B")) {
           e.preventDefault();
+          e.stopPropagation();
           setLineUnit(lineKey, "box");
           const hasPkt = (Number(targetLine.piecesPerPacket) || 0) > 1;
           const totalBoxPcs = hasPkt
@@ -178,11 +248,13 @@ export function PosQuickBilling() {
         }
         if (e.altKey && (e.key === "u" || e.key === "U")) {
           e.preventDefault();
+          e.stopPropagation();
           cycleLineUnit(lineKey);
           return;
         }
         if (e.altKey && (e.key === "q" || e.key === "Q")) {
           e.preventDefault();
+          e.stopPropagation();
           focusField(`quick-qty-${activeIdx}`);
           return;
         }
@@ -190,50 +262,62 @@ export function PosQuickBilling() {
 
       if (e.key === "F2") {
         e.preventDefault();
+        e.stopPropagation();
         focusField("pos-quick-search");
-      }
-      if (e.key === "F3") {
-        e.preventDefault();
-        setShowProductLookup((prev) => !prev);
+        return;
       }
       if (e.key === "F4") {
         e.preventDefault();
+        e.stopPropagation();
         setCart([]);
         clearCustomer();
         setDiscount(0);
         setLoyaltyRedeem(0);
         toast.message("New sale — cart cleared");
         focusField("pos-quick-search", 60);
+        return;
       }
       if (e.key === "Enter" && cart.length && !typing) {
         e.preventDefault();
+        e.stopPropagation();
         void completeSaleRef.current(false);
+        return;
       }
       if (e.key === "F6" && cart.length) {
         e.preventDefault();
+        e.stopPropagation();
         void holdBillRef.current();
+        return;
       }
       if (e.key === "F3") {
         e.preventDefault();
+        e.stopPropagation();
         setProductLookupTab("details");
         setShowProductLookup(true);
+        return;
       }
       if (e.key === "F7") {
         e.preventDefault();
+        e.stopPropagation();
         setProductLookupTab("weight");
         setShowProductLookup(true);
+        return;
       }
       if (e.key === "F8" && cart.length) {
         e.preventDefault();
+        e.stopPropagation();
         void completeSaleRef.current(false);
+        return;
       }
       if (e.key === "F9" && cart.length) {
         e.preventDefault();
+        e.stopPropagation();
         void completeSaleRef.current(true);
+        return;
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [cart]);
 
   useEffect(() => {
@@ -302,11 +386,19 @@ export function PosQuickBilling() {
           rate = Number(l.boxSellingPrice) || (baseRate * totalPcsInBox);
         }
 
+        const saved = customerPriceService.lookupRate(
+          customerPricesMapRef.current,
+          l.productId,
+          nextUnit
+        );
+
         return {
           ...l,
           unit: nextUnit,
           packMultiplier,
-          rate: Math.round(rate * 100) / 100,
+          rate: saved !== null ? saved : Math.round(rate * 100) / 100,
+          isCustomerPrice: saved !== null,
+          manualRateOverride: false,
         };
       })
     );
@@ -339,10 +431,23 @@ export function PosQuickBilling() {
         rate = Number(target.boxSellingPrice) || (baseRate * totalPcsInBox);
       }
 
+      const saved = customerPriceService.lookupRate(
+        customerPricesMapRef.current,
+        target.productId,
+        next
+      );
+
       toast.info(`Unit set to ${next.toUpperCase()} for ${target.name}`);
       return prev.map((l) =>
         cartLineKey(l) === key
-          ? { ...l, unit: next, packMultiplier, rate: Math.round(rate * 100) / 100 }
+          ? {
+              ...l,
+              unit: next,
+              packMultiplier,
+              rate: saved !== null ? saved : Math.round(rate * 100) / 100,
+              isCustomerPrice: saved !== null,
+              manualRateOverride: false,
+            }
           : l
       );
     });
@@ -426,7 +531,12 @@ export function PosQuickBilling() {
     setCart((prev) =>
       prev.map((l) =>
         cartLineKey(l) === key
-          ? { ...l, rate: Math.max(0, Math.round(nextRate * 100) / 100) }
+          ? {
+              ...l,
+              rate: Math.max(0, Math.round(nextRate * 100) / 100),
+              manualRateOverride: true,
+              isCustomerPrice: false,
+            }
           : l
       )
     );
@@ -531,6 +641,16 @@ export function PosQuickBilling() {
         }
       }
 
+      const savedPartyRate = customerPriceService.lookupRate(
+        customerPricesMapRef.current,
+        product.id,
+        unit
+      );
+      const isCustomerPrice = savedPartyRate !== null;
+      if (isCustomerPrice) {
+        rate = savedPartyRate;
+      }
+
       const lotId = lot?.id ?? null;
       const barcode = lot?.barcode ?? product.barcode;
       const discountPercent = Number(product.discount_percent ?? 0);
@@ -617,10 +737,12 @@ export function PosQuickBilling() {
             packetSellingPrice: product.packet_selling_price ?? null,
             boxSellingPrice: product.box_selling_price ?? null,
             baseRate,
+            isCustomerPrice,
+            manualRateOverride: false,
             discountPercent,
             gstPercentage: Number(product.gst_percentage ?? 0),
             quantity: initialQty,
-          } as PosCartLine & { baseRate?: number },
+          } as PosCartLine & { baseRate?: number; isCustomerPrice?: boolean; manualRateOverride?: boolean },
         ];
       });
       const unitLabel = unit === "pcs" ? "" : ` [${unit.toUpperCase()}]`;
@@ -1638,9 +1760,14 @@ export function PosQuickBilling() {
                       <div>
                         <label
                           htmlFor={`quick-rate-${idx}`}
-                          className="block text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-0.5"
+                          className="flex items-center justify-between text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-0.5"
                         >
-                          Rate (₹)
+                          <span>Rate (₹)</span>
+                          {(line as PosCartLine & { isCustomerPrice?: boolean }).isCustomerPrice && (
+                            <span className="rounded bg-amber-100 px-1 text-[8.5px] font-bold normal-case text-amber-800">
+                              Party
+                            </span>
+                          )}
                         </label>
                         <div className="flex items-center rounded border border-gray-300 bg-white px-1.5 py-1 focus-within:border-green-600 focus-within:ring-1 focus-within:ring-green-600">
                           <span className="text-gray-400 mr-0.5">₹</span>

@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   Monitor,
   Truck,
@@ -22,7 +21,6 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
-import { toast } from "sonner";
 
 interface DashboardQuickShortcutsProps {
   newOrderCount?: number;
@@ -75,8 +73,7 @@ const SHORTCUTS: ShortcutItem[] = [
     title: "Purchase Bill",
     subtitle: "Inward stock entry, supplier invoices & GST",
     icon: Truck,
-    hotkey: "Alt+P",
-    secondaryHotkey: "F2",
+    hotkey: "Alt+3",
     category: "purchases",
     colorClass: "from-indigo-600 to-blue-600 text-white shadow-indigo-200",
     primary: true,
@@ -119,7 +116,7 @@ const SHORTCUTS: ShortcutItem[] = [
     title: "Customer Khata",
     subtitle: "Udhar ledger, customer balances & recovery",
     icon: BookOpen,
-    hotkey: "Alt+K",
+    hotkey: "Alt+6",
     category: "accounts",
     colorClass: "from-rose-600 to-pink-600 text-white shadow-rose-200",
   },
@@ -206,118 +203,8 @@ const SHORTCUTS: ShortcutItem[] = [
 ];
 
 export function DashboardQuickShortcuts({ newOrderCount = 0 }: DashboardQuickShortcutsProps) {
-  const router = useRouter();
   const [selectedFilter, setSelectedFilter] = useState<string>("all");
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
-
-  // Global Keyboard shortcuts listener on the dashboard
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger if user is actively typing in an input or textarea
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-
-      const alt = e.altKey;
-      const key = e.key.toLowerCase();
-
-      if (e.key === "F1") {
-        e.preventDefault();
-        toast.info("Opening Sales Bill (POS)...");
-        router.push("/admin/pos");
-        return;
-      }
-      if (e.key === "F2") {
-        e.preventDefault();
-        toast.info("Opening Purchase Bill...");
-        router.push("/admin/purchases");
-        return;
-      }
-
-      if (alt) {
-        if (key === "s") {
-          e.preventDefault();
-          toast.info("Opening Sales Bill (POS)...");
-          router.push("/admin/pos");
-          return;
-        }
-        if (key === "p") {
-          e.preventDefault();
-          toast.info("Opening Purchase Bill...");
-          router.push("/admin/purchases");
-          return;
-        }
-        if (key === "r") {
-          e.preventDefault();
-          toast.info("Opening ERP Reports...");
-          router.push("/admin/reports");
-          return;
-        }
-        if (key === "l") {
-          e.preventDefault();
-          toast.info("Opening Profit & Loss Statement...");
-          router.push("/admin/profit-loss");
-          return;
-        }
-        if (key === "h") {
-          e.preventDefault();
-          toast.info("Opening Sales History...");
-          router.push("/admin/sales-history");
-          return;
-        }
-        if (key === "k") {
-          e.preventDefault();
-          toast.info("Opening Customer Khata...");
-          router.push("/admin/credit");
-          return;
-        }
-        if (key === "i") {
-          e.preventDefault();
-          toast.info("Opening Inventory & Stock...");
-          router.push("/admin/inventory");
-          return;
-        }
-        if (key === "e") {
-          e.preventDefault();
-          toast.info("Opening Daily Expenses...");
-          router.push("/admin/expenses");
-          return;
-        }
-        if (key === "c") {
-          e.preventDefault();
-          toast.info("Opening Cash Closing...");
-          router.push("/admin/cash-closing");
-          return;
-        }
-        if (key === "o") {
-          e.preventDefault();
-          toast.info("Opening Online Orders...");
-          router.push("/admin/orders");
-          return;
-        }
-        if (key === "q") {
-          e.preventDefault();
-          toast.info("Opening Quick Stock Inward...");
-          router.push("/admin/inventory/quick-stock");
-          return;
-        }
-        if (key === "b") {
-          e.preventDefault();
-          toast.info("Opening Barcode Labels...");
-          router.push("/admin/barcode-labels");
-          return;
-        }
-        if (key === "x") {
-          e.preventDefault();
-          toast.info("Opening Expiry Tracker...");
-          router.push("/admin/expiry");
-          return;
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [router]);
 
   const filteredShortcuts = SHORTCUTS.filter((item) => {
     if (selectedFilter === "all") return true;
@@ -441,13 +328,13 @@ export function DashboardQuickShortcuts({ newOrderCount = 0 }: DashboardQuickSho
       <div className="mt-3 hidden md:flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600 border border-slate-200/80">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="font-semibold text-slate-800">⚡ Press key combination to navigate:</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">F1</kbd> or <kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+S</kbd> Sales Bill</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">F2</kbd> or <kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+P</kbd> Purchase Bill</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+R</kbd> Reports</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+L</kbd> Profit &amp; Loss</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+K</kbd> Khata</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+I</kbd> Inventory</span>
-          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+H</kbd> History</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">F1</kbd> or <kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+1</kbd> POS Bill</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+3</kbd> Purchase Bill</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+8</kbd> Reports</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+9</kbd> Profit &amp; Loss</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+6</kbd> Khata</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+7</kbd> Inventory</span>
+          <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+4</kbd> History</span>
           <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+E</kbd> Expenses</span>
           <span><kbd className="rounded border bg-white px-1 py-0.5 font-mono text-[11px] shadow-2xs font-semibold">Alt+C</kbd> Cash Closing</span>
         </div>
