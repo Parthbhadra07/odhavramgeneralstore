@@ -28,6 +28,8 @@ import {
   Boxes,
   Box,
   Search,
+  FileEdit,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { purchaseService, supplierService, inventoryService } from "@/services/erp";
@@ -48,6 +50,7 @@ import { APP_NAME, STORE_ADDRESS } from "@/lib/constants";
 
 interface PurchaseGridRow {
   id: string;
+  existingItemId?: string;
   productId: string;
   productName: string;
   barcode: string;
@@ -223,18 +226,23 @@ export default function PurchasesPage() {
 
   // Camera Barcode Scanner
   const [showCameraScan, setShowCameraScan] = useState(false);
-  const [scannerTarget, setScannerTarget] = useState<"create" | "edit">("create");
 
-  // Modals
+  // View Modal & In-Tab Edit Bill State (just like Agency Billing)
   const [viewBill, setViewBill] = useState<PurchaseBill | null>(null);
-  const [editBill, setEditBill] = useState<PurchaseBill | null>(null);
-  const [editForm, setEditForm] = useState<FormState>(emptyForm);
-  const [editItemId, setEditItemId] = useState("");
+  const [editingBillId, setEditingBillId] = useState<string | null>(null);
+  const [editingBillOriginalNumber, setEditingBillOriginalNumber] = useState<string | null>(null);
+  const [showEditLookupModal, setShowEditLookupModal] = useState(false);
+  const [editBillDigits, setEditBillDigits] = useState("");
+  const [editBillMatches, setEditBillMatches] = useState<PurchaseBill[]>([]);
+  const [editBillMatchIndex, setEditBillMatchIndex] = useState(0);
+  const [editBillError, setEditBillError] = useState("");
+  const [loadingBillToForm, setLoadingBillToForm] = useState(false);
 
   const formRef = useRef<HTMLDivElement>(null);
   const gridSearchInputRef = useRef<HTMLInputElement>(null);
   const gridSearchBoxRef = useRef<HTMLDivElement>(null);
   const gridRowInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const editBillDigitsInputRef = useRef<HTMLInputElement>(null);
 
   const load = () => {
     setLoading(true);
@@ -249,17 +257,155 @@ export default function PurchasesPage() {
     load();
   }, []);
 
-  const openAddForm = () => {
-    setShowForm(true);
+  const resetPurchaseForm = (closeAfter = true) => {
+    setEditingBillId(null);
+    setEditingBillOriginalNumber(null);
+    setForm({ ...emptyForm, invoiceDate: new Date().toISOString().slice(0, 10) });
     setErrors({});
     setGridRows([newGridRow()]);
     setGridSearchQuery("");
     setShowGridSearchSuggest(false);
     setRowSuggestState(null);
+    if (closeAfter) setShowForm(false);
+  };
+
+  const openAddForm = () => {
+    resetPurchaseForm(false);
+    setShowForm(true);
     setTimeout(() => {
       formRef.current?.scrollIntoView({ behavior: "smooth" });
       gridSearchInputRef.current?.focus();
     }, 100);
+  };
+
+  const loadPurchaseBillIntoForm = async (billId: string) => {
+    setLoadingBillToForm(true);
+    setEditBillError("");
+    try {
+      const fullBill = await purchaseService.getById(billId);
+      if (!fullBill) {
+        setEditBillError("Purchase bill not found.");
+        return;
+      }
+
+      const items = fullBill.purchase_items ?? [];
+      const mappedRows: PurchaseGridRow[] = items.map((item) => {
+        const rate = Number(item.purchase_rate) || 0;
+        const qty = Number(item.quantity) || 1;
+        const gstPct = Number(item.gst_percentage ?? 5);
+        const gst = lineItemInclusiveGst(rate, qty, gstPct);
+        const catalogProduct = products.find((p) => p.id === item.product_id);
+        const masterBarcode = catalogProduct?.barcode ?? item.products?.barcode ?? "";
+        const effectiveBarcode = item.barcode ?? masterBarcode;
+
+        return {
+          id: `prow-edit-${item.id}`,
+          existingItemId: item.id,
+          productId: item.product_id,
+          productName: item.products?.name ?? catalogProduct?.name ?? "Product",
+          barcode: effectiveBarcode,
+          masterBarcode,
+          hasDifferentBarcode: Boolean(effectiveBarcode && masterBarcode && effectiveBarcode !== masterBarcode),
+          updateMasterBarcode: true,
+          lotNumber: item.lot_number ?? "",
+          batchNumber: item.batch_number ?? "",
+          expiryDate: item.expiry_date ? String(item.expiry_date).slice(0, 10) : "",
+          quantity: qty,
+          purchaseRate: rate,
+          totalBillAmount: gst.totalWithGst,
+          sellingPrice: Number(item.selling_price ?? catalogProduct?.selling_price ?? catalogProduct?.price ?? 0),
+          mrp: Number(item.mrp ?? catalogProduct?.mrp ?? catalogProduct?.price ?? 0),
+          gstPercentage: gstPct,
+          lastEditedField: "total",
+          currentStock: catalogProduct?.stock ?? item.products?.stock ?? 0,
+          unit: catalogProduct?.unit ?? item.products?.unit ?? "pcs",
+        };
+      });
+
+      if (mappedRows.some((r) => Boolean(r.lotNumber || r.expiryDate))) {
+        setShowLotColumns(true);
+      }
+
+      setEditingBillId(fullBill.id);
+      setEditingBillOriginalNumber(fullBill.bill_number);
+      setForm({
+        ...emptyForm,
+        billNumber: fullBill.bill_number,
+        invoiceDate: fullBill.invoice_date ? String(fullBill.invoice_date).slice(0, 10) : new Date().toISOString().slice(0, 10),
+        supplierId: fullBill.supplier_id,
+        paymentType: (fullBill.payment_type as "credit" | "cash") ?? "credit",
+      });
+      setErrors({});
+      setGridRows([...mappedRows, newGridRow()]);
+      setGridSearchQuery("");
+      setShowGridSearchSuggest(false);
+      setRowSuggestState(null);
+      setShowForm(true);
+      setShowEditLookupModal(false);
+
+      toast.success(`Loaded Purchase #${fullBill.bill_number} for editing in grid`);
+      setTimeout(() => {
+        formRef.current?.scrollIntoView({ behavior: "smooth" });
+        gridSearchInputRef.current?.focus();
+      }, 100);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load purchase bill";
+      setEditBillError(msg);
+      toast.error(msg);
+    } finally {
+      setLoadingBillToForm(false);
+    }
+  };
+
+  const openEditBillLookup = () => {
+    setEditBillDigits("");
+    setEditBillMatches([]);
+    setEditBillError("");
+    setEditBillMatchIndex(0);
+    setShowEditLookupModal(true);
+    setTimeout(() => {
+      editBillDigitsInputRef.current?.focus();
+      editBillDigitsInputRef.current?.select();
+    }, 40);
+  };
+
+  const handleFindBillToEdit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = editBillDigits.trim().toLowerCase();
+    if (!raw) {
+      setEditBillError("Enter bill number or last digits.");
+      return;
+    }
+
+    const cleanDigits = raw.replace(/\D/g, "");
+    const exact = bills.filter((b) => b.bill_number.toLowerCase() === raw);
+    const matches =
+      exact.length > 0
+        ? exact
+        : bills.filter((b) => {
+            const bn = b.bill_number.toLowerCase();
+            if (bn.endsWith(raw) || bn.includes(raw)) return true;
+            if (cleanDigits) {
+              const bDigits = bn.replace(/\D/g, "");
+              return bDigits.endsWith(cleanDigits) || bDigits.includes(cleanDigits);
+            }
+            return false;
+          });
+
+    if (matches.length === 0) {
+      setEditBillMatches([]);
+      setEditBillError(`No purchase bill found matching "${editBillDigits.trim()}".`);
+      return;
+    }
+
+    if (matches.length === 1) {
+      await loadPurchaseBillIntoForm(matches[0].id);
+      return;
+    }
+
+    setEditBillError("");
+    setEditBillMatchIndex(0);
+    setEditBillMatches(matches.slice(0, 15));
   };
 
   const matchCatalogProducts = (rawQuery: string) => {
@@ -409,178 +555,6 @@ export default function PurchasesPage() {
     });
   };
 
-  // Helper to recompute rate and total bill amount bidirectionally (Always GST-inclusive)
-  const recalculatePricing = (
-    current: FormState,
-    changes: Partial<FormState>
-  ): FormState => {
-    const updated = { ...current, ...changes };
-    const effectiveQty = Math.max(1, updated.quantity || 1);
-
-    if (changes.totalBillAmount !== undefined || (changes.quantity !== undefined && updated.lastEditedField === "total")) {
-      // User entered Total Bill Amount (e.g. ₹1200 for 10 pcs -> ₹120/pc)
-      const totalAmt = updated.totalBillAmount || 0;
-      const calculatedUnitRate = Math.round((totalAmt / effectiveQty) * 100) / 100;
-
-      return {
-        ...updated,
-        quantity: effectiveQty,
-        purchaseRate: calculatedUnitRate,
-        lastEditedField: changes.totalBillAmount !== undefined ? "total" : updated.lastEditedField,
-      };
-    } else if (changes.purchaseRate !== undefined || (changes.quantity !== undefined && updated.lastEditedField === "rate")) {
-      // User entered Single Item Purchase Rate
-      const unitRate = updated.purchaseRate || 0;
-      const calculatedTotal = Math.round(unitRate * effectiveQty * 100) / 100;
-
-      return {
-        ...updated,
-        quantity: effectiveQty,
-        totalBillAmount: calculatedTotal,
-        lastEditedField: changes.purchaseRate !== undefined ? "rate" : updated.lastEditedField,
-      };
-    }
-
-    return { ...updated, quantity: effectiveQty };
-  };
-
-  const handleProductSelect = (productId: string, target: "create" | "edit") => {
-    const p = products.find((x) => x.id === productId);
-    if (!p) return;
-
-    const existingRate = Number(p.purchase_price ?? 0);
-    const existingSelling = Number(p.selling_price ?? p.price ?? 0);
-    const existingMrp = Number(p.mrp ?? p.price ?? 0);
-    const existingGst = Number(p.gst_percentage ?? 5);
-
-    const patch: Partial<FormState> = {
-      productId,
-      barcode: p.barcode ?? "",
-      hasDifferentBarcode: false,
-      updateMasterBarcode: true,
-      purchaseRate: existingRate,
-      sellingPrice: existingSelling,
-      mrp: existingMrp,
-      gstPercentage: existingGst,
-      lastEditedField: "rate",
-    };
-
-    if (target === "create") {
-      setForm((f) => recalculatePricing(f, patch));
-    } else {
-      setEditForm((f) => recalculatePricing(f, patch));
-    }
-
-    // Auto-focus quantity field for quick entry
-    setTimeout(() => {
-      const el = document.getElementById(
-        target === "create" ? "purchase-qty-input" : "edit-purchase-qty-input"
-      );
-      el?.focus();
-    }, 60);
-  };
-
-  const handleBarcodeChange = (code: string, target: "create" | "edit") => {
-    const clean = code.trim();
-    if (target === "create") {
-      setForm((f) => ({ ...f, barcode: code }));
-    } else {
-      setEditForm((f) => ({ ...f, barcode: code }));
-    }
-
-    // Auto-match product from catalog if barcode matches exactly
-    if (clean.length >= 3) {
-      const matched = products.find(
-        (p) => p.barcode === clean || p.packet_barcode === clean || p.box_barcode === clean
-      );
-      if (matched) {
-        playScanSound();
-        handleProductSelect(matched.id, target);
-        toast.success(`Matched: ${matched.name}`);
-      }
-    }
-  };
-
-  // Scanning Gun Enter key handler — processes barcode immediately and advances focus
-  const handleBarcodeKeyDown = (
-    e: React.KeyboardEvent<HTMLInputElement>,
-    target: "create" | "edit"
-  ) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-
-      const currentForm = target === "create" ? form : editForm;
-      const code = currentForm.barcode.trim();
-      if (!code) {
-        const nextEl = document.getElementById(
-          target === "create" ? "purchase-qty-input" : "edit-purchase-qty-input"
-        );
-        nextEl?.focus();
-        return;
-      }
-
-      // 1. Check if product matches in loaded store products
-      const matched = products.find(
-        (p) =>
-          p.barcode === code ||
-          p.sku === code
-      );
-
-      // 2. If a product was already selected and this scanned barcode is DIFFERENT from the master:
-      if (currentForm.productId) {
-        const activeProd = products.find((p) => p.id === currentForm.productId);
-        if (activeProd && activeProd.barcode !== code) {
-          playScanSound();
-          if (target === "create") {
-            setForm((f) => ({
-              ...f,
-              barcode: code,
-              hasDifferentBarcode: true,
-              updateMasterBarcode: true,
-            }));
-          } else {
-            setEditForm((f) => ({
-              ...f,
-              barcode: code,
-              hasDifferentBarcode: true,
-              updateMasterBarcode: true,
-            }));
-          }
-          toast.success(`✓ Different barcode recorded for ${activeProd.name}: ${code}`);
-          const nextEl = document.getElementById(
-            target === "create" ? "purchase-total-bill-input" : "edit-purchase-total-bill-input"
-          ) || document.getElementById(
-            target === "create" ? "purchase-qty-input" : "edit-purchase-qty-input"
-          );
-          nextEl?.focus();
-          return;
-        }
-      }
-
-      // 3. If matched a product from store:
-      if (matched) {
-        playScanSound();
-        handleProductSelect(matched.id, target);
-        toast.success(`Matched: ${matched.name}`);
-        setTimeout(() => {
-          const nextEl = document.getElementById(
-            target === "create" ? "purchase-qty-input" : "edit-purchase-qty-input"
-          );
-          nextEl?.focus();
-        }, 80);
-        return;
-      }
-
-      toast.info(`Barcode "${code}" not found. Select a product to link this barcode.`);
-
-      const nextEl = document.getElementById(
-        target === "create" ? "purchase-qty-input" : "edit-purchase-qty-input"
-      );
-      nextEl?.focus();
-    }
-  };
-
   const handleScannedFromCamera = (scannedCode: string) => {
     playScanSound();
     setShowCameraScan(false);
@@ -593,33 +567,52 @@ export default function PurchasesPage() {
         p.sku === clean
     );
 
-    if (scannerTarget === "create") {
-      if (matched) {
-        addProductToGrid(matched, { scannedBarcode: clean });
-        toast.success(`Scanned: ${matched.name} (${clean})`);
-      } else {
-        setGridSearchQuery(clean);
-        setShowGridSearchSuggest(true);
-        toast.info(`Barcode "${clean}" not found — select a product to link it.`);
-        setTimeout(() => gridSearchInputRef.current?.focus(), 60);
-      }
-      return;
-    }
-
-    handleBarcodeChange(scannedCode, "edit");
     if (matched) {
-      toast.success(`Scanned: ${matched.name} (${scannedCode})`);
-      setTimeout(() => {
-        document.getElementById("edit-purchase-qty-input")?.focus();
-      }, 100);
+      addProductToGrid(matched, { scannedBarcode: clean });
+      toast.success(`Scanned: ${matched.name} (${clean})`);
     } else {
-      toast.info(`Scanned Barcode: ${scannedCode}. Please select product.`);
+      setGridSearchQuery(clean);
+      setShowGridSearchSuggest(true);
+      toast.info(`Barcode "${clean}" not found — select a product to link it.`);
+      setTimeout(() => gridSearchInputRef.current?.focus(), 60);
     }
   };
 
-  // Global Handheld Scanner Gun Listener (captures rapid scanner bursts ending in Enter)
+  // Alt+G shortcut to Edit Purchase Bill in Tab + Global Handheld Scanner Gun Listener
   useEffect(() => {
-    if (!showForm && !editBill) return;
+    const onShortcut = (e: KeyboardEvent) => {
+      if (showEditLookupModal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowEditLookupModal(false);
+        } else if (editBillMatches.length > 1) {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setEditBillMatchIndex((i) => Math.min(editBillMatches.length - 1, i + 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setEditBillMatchIndex((i) => Math.max(0, i - 1));
+          } else if (e.key === "Enter" && document.activeElement !== editBillDigitsInputRef.current) {
+            e.preventDefault();
+            const chosen = editBillMatches[editBillMatchIndex];
+            if (chosen) void loadPurchaseBillIntoForm(chosen.id);
+          }
+        }
+        return;
+      }
+
+      if (e.altKey && (e.key === "g" || e.key === "G")) {
+        e.preventDefault();
+        openEditBillLookup();
+      }
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, [showEditLookupModal, editBillMatches, editBillMatchIndex, bills]);
+
+  useEffect(() => {
+    if (!showForm) return;
 
     let scanBuffer = "";
     let lastKeyTime = 0;
@@ -628,8 +621,8 @@ export default function PurchasesPage() {
       const activeEl = document.activeElement as HTMLElement | null;
       if (
         activeEl?.id === "purchase-grid-search-input" ||
-        activeEl?.id === "edit-purchase-barcode-input" ||
-        activeEl?.id?.startsWith("grid-barcode-")
+        activeEl?.id?.startsWith("grid-barcode-") ||
+        showEditLookupModal
       ) {
         return;
       }
@@ -648,32 +641,22 @@ export default function PurchasesPage() {
           e.stopPropagation();
           const code = scanBuffer.trim();
           scanBuffer = "";
-          if (editBill) {
-            setEditForm((f) => ({ ...f, barcode: code }));
-            const syntheticEvent = {
-              key: "Enter",
-              preventDefault: () => {},
-              stopPropagation: () => {},
-            } as unknown as React.KeyboardEvent<HTMLInputElement>;
-            handleBarcodeKeyDown(syntheticEvent, "edit");
+          const matched = products.find(
+            (p) =>
+              p.barcode === code ||
+              p.packet_barcode === code ||
+              p.box_barcode === code ||
+              p.sku === code
+          );
+          if (matched) {
+            playScanSound();
+            addProductToGrid(matched, { scannedBarcode: code });
+            toast.success(`Scanned: ${matched.name}`);
           } else {
-            const matched = products.find(
-              (p) =>
-                p.barcode === code ||
-                p.packet_barcode === code ||
-                p.box_barcode === code ||
-                p.sku === code
-            );
-            if (matched) {
-              playScanSound();
-              addProductToGrid(matched, { scannedBarcode: code });
-              toast.success(`Scanned: ${matched.name}`);
-            } else {
-              setGridSearchQuery(code);
-              setShowGridSearchSuggest(true);
-              toast.info(`Barcode "${code}" not found — select product.`);
-              gridSearchInputRef.current?.focus();
-            }
+            setGridSearchQuery(code);
+            setShowGridSearchSuggest(true);
+            toast.info(`Barcode "${code}" not found — select product.`);
+            gridSearchInputRef.current?.focus();
           }
         } else {
           scanBuffer = "";
@@ -695,56 +678,9 @@ export default function PurchasesPage() {
 
     window.addEventListener("keydown", handleWindowKeyDown, true);
     return () => window.removeEventListener("keydown", handleWindowKeyDown, true);
-  }, [showForm, editBill, products]);
+  }, [showForm, showEditLookupModal, products]);
 
-  // Live item computation (for pricing breakdown badge — All amounts are GST-inclusive)
-  const computeItemBadge = (f: FormState) => {
-    const qty = Math.max(1, f.quantity || 1);
-    const rate = f.purchaseRate || 0; // Single item price (INCL. GST)
-    const gstPercent = f.gstPercentage || 0;
-    const gst = lineItemInclusiveGst(rate, qty, gstPercent);
-    const totalLineCost = gst.totalWithGst; // Line total (INCL. GST)
-    const landedUnitCost = rate; // Unit price (INCL. GST)
-    const taxableBaseRate = Math.round((gst.taxableAmount / qty) * 100) / 100;
-    const unitGst = Math.round((gst.totalGst / qty) * 100) / 100;
-    const sellingPrice = f.sellingPrice || 0;
-    const mrp = f.mrp || 0;
-    const unitProfit = sellingPrice > 0 ? Math.round((sellingPrice - landedUnitCost) * 100) / 100 : 0;
-    const marginPercent = sellingPrice > 0 ? Math.round((unitProfit / sellingPrice) * 1000) / 10 : 0;
-    const totalBatchProfit = Math.round(unitProfit * qty * 100) / 100;
-
-    return {
-      qty,
-      taxableSubtotal: gst.taxableAmount,
-      taxableBaseRate,
-      unitGst,
-      cgst: gst.cgst,
-      sgst: gst.sgst,
-      totalGst: gst.totalGst,
-      totalLineCost,
-      landedUnitCost,
-      unitProfit,
-      marginPercent,
-      totalBatchProfit,
-      isLoss: sellingPrice > 0 && sellingPrice < landedUnitCost,
-    };
-  };
-
-  // Validate edit modal item
-  const validateItem = (f: FormState): FormErrors => {
-    const errs: FormErrors = {};
-    if (!f.supplierId) errs.supplierId = "Select a supplier";
-    if (!f.productId) errs.productId = "Select a product";
-    if (!f.invoiceDate) errs.invoiceDate = "Purchase date is required";
-    if (f.quantity <= 0) errs.quantity = "Quantity must be greater than 0";
-    if (f.purchaseRate < 0) errs.purchaseRate = "Purchase rate cannot be negative";
-    if (f.gstPercentage < 0 || f.gstPercentage > 100) {
-      errs.gstPercentage = "GST must be between 0 and 100";
-    }
-    return errs;
-  };
-
-  // Save Complete Purchase Bill from Grid Rows
+  // Save Complete Purchase Bill (or Update Existing Bill in-place) from Grid Rows
   const handleSavePurchaseBill = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
@@ -786,6 +722,7 @@ export default function PurchasesPage() {
     const invoiceDate = form.invoiceDate;
 
     const itemsToSave = filledRows.map((item) => ({
+      existingItemId: item.existingItemId,
       productId: item.productId,
       barcode: item.barcode.trim() || undefined,
       updateMasterBarcode: item.updateMasterBarcode ?? true,
@@ -801,103 +738,52 @@ export default function PurchasesPage() {
 
     setSaving(true);
     try {
-      await purchaseService.create({
-        billNumber,
-        invoiceDate,
-        supplierId,
-        paymentType: form.paymentType,
-        items: itemsToSave,
-      });
+      if (editingBillId) {
+        await purchaseService.replaceBill({
+          billId: editingBillId,
+          billNumber,
+          invoiceDate,
+          supplierId,
+          paymentType: form.paymentType,
+          items: itemsToSave,
+        });
 
-      toast.success(
-        `Purchase ${billNumber} saved as ${
-          form.paymentType === "cash" ? "CASH PURCHASE" : "CREDIT PURCHASE"
-        } (${itemsToSave.length} items) — Stock inwarded!`
-      );
-      setShowForm(false);
-      setForm(emptyForm);
-      setGridRows([newGridRow()]);
+        toast.success(
+          `Purchase #${billNumber} updated (${itemsToSave.length} items) — Stock & supplier balance synced!`
+        );
+      } else {
+        await purchaseService.create({
+          billNumber,
+          invoiceDate,
+          supplierId,
+          paymentType: form.paymentType,
+          items: itemsToSave,
+        });
+
+        toast.success(
+          `Purchase ${billNumber} saved as ${
+            form.paymentType === "cash" ? "CASH PURCHASE" : "CREDIT PURCHASE"
+          } (${itemsToSave.length} items) — Stock inwarded!`
+        );
+      }
+
+      resetPurchaseForm(true);
       load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save purchase");
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : editingBillId
+          ? "Failed to update purchase bill"
+          : "Failed to save purchase"
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const openEdit = (bill: PurchaseBill) => {
-    const item = bill.purchase_items?.[0];
-    if (!item) {
-      toast.error("No purchase items to edit");
-      return;
-    }
-    setEditBill(bill);
-    setEditItemId(item.id);
-
-    const rate = Number(item.purchase_rate);
-    const qty = item.quantity;
-    const gstPercent = Number(item.gst_percentage);
-    const gst = lineItemInclusiveGst(rate, qty, gstPercent);
-
-    setEditForm({
-      billNumber: bill.bill_number,
-      invoiceDate: bill.invoice_date,
-      supplierId: bill.supplier_id,
-      paymentType: (bill.payment_type as "cash" | "credit") ?? "credit",
-      productId: item.product_id,
-      barcode: item.barcode ?? "",
-      hasDifferentBarcode: Boolean(item.barcode && item.products?.barcode && item.barcode !== item.products?.barcode),
-      updateMasterBarcode: true,
-      lotNumber: item.lot_number ?? "",
-      batchNumber: item.batch_number ?? "",
-      expiryDate: item.expiry_date ?? "",
-      quantity: item.quantity,
-      purchaseRate: rate,
-      totalBillAmount: gst.totalWithGst,
-      sellingPrice: Number(item.selling_price ?? 0),
-      mrp: Number(item.mrp ?? 0),
-      gstPercentage: gstPercent,
-      taxMode: "inclusive" as const,
-      lastEditedField: "total",
-    });
-  };
-
-  const handleEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editBill) return;
-    const validation = validateItem(editForm);
-    if (Object.keys(validation).length > 0) {
-      toast.error("Please fix form errors");
-      return;
-    }
-    setSaving(true);
-    try {
-      await purchaseService.updateBill({
-        billId: editBill.id,
-        itemId: editItemId,
-        supplierId: editForm.supplierId,
-        invoiceDate: editForm.invoiceDate,
-        billNumber: editForm.billNumber,
-        productId: editForm.productId,
-        barcode: editForm.barcode.trim() || undefined,
-        updateMasterBarcode: editForm.updateMasterBarcode,
-        lotNumber: editForm.lotNumber.trim() || undefined,
-        batchNumber: editForm.batchNumber.trim() || undefined,
-        expiryDate: editForm.expiryDate || undefined,
-        quantity: editForm.quantity,
-        purchaseRate: editForm.purchaseRate,
-        sellingPrice: editForm.sellingPrice || undefined,
-        mrp: editForm.mrp || undefined,
-        gstPercentage: editForm.gstPercentage,
-      });
-      toast.success("Purchase updated — stock and rate adjusted");
-      setEditBill(null);
-      load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update");
-    } finally {
-      setSaving(false);
-    }
+    void loadPurchaseBillIntoForm(bill.id);
   };
 
   const handleDelete = async (id: string) => {
@@ -1129,6 +1015,15 @@ export default function PurchasesPage() {
               <span>Print Purchase Register</span>
             </Button>
           )}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={openEditBillLookup}
+            className="gap-1.5 font-bold"
+          >
+            <FileEdit className="h-4 w-4 text-amber-600" />
+            <span>Edit Bill (Alt+G)</span>
+          </Button>
           <Button onClick={openAddForm} className="gap-1.5 font-bold shadow-xs">
             <Plus className="h-4 w-4" />
             <span>New Purchase Bill</span>
@@ -1177,11 +1072,19 @@ export default function PurchasesPage() {
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm sm:text-base font-bold tracking-wide">
-                    Purchase Inward Invoice (GRN)
+                    {editingBillId
+                      ? `Edit Purchase Bill #${editingBillOriginalNumber || form.billNumber}`
+                      : "Purchase Inward Invoice (GRN)"}
                   </h2>
-                  <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
-                    GST-Inclusive Grid
-                  </span>
+                  {editingBillId ? (
+                    <span className="rounded bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-950">
+                      EDITING IN TAB
+                    </span>
+                  ) : (
+                    <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                      GST-Inclusive Grid
+                    </span>
+                  )}
                 </div>
                 <p className="hidden sm:block text-[11px] text-slate-300">
                   Scan or search item → Qty ↵ → Line Total ↵ (auto-calculates unit rate) → Next item
@@ -1190,6 +1093,16 @@ export default function PurchasesPage() {
             </div>
 
             <div className="flex items-center gap-2 text-xs">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openEditBillLookup}
+                className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-slate-700 hover:text-white"
+              >
+                <FileEdit className="mr-1 h-3.5 w-3.5 text-amber-300" />
+                Edit Bill (Alt+G)
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -1208,11 +1121,11 @@ export default function PurchasesPage() {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => setShowForm(false)}
+                onClick={() => resetPurchaseForm(true)}
                 className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-rose-600 hover:border-rose-500 hover:text-white"
               >
                 <X className="mr-1 h-3.5 w-3.5" />
-                Close
+                {editingBillId ? "Cancel Edit" : "Close"}
               </Button>
             </div>
           </header>
@@ -1381,10 +1294,7 @@ export default function PurchasesPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    setScannerTarget("create");
-                    setShowCameraScan(true);
-                  }}
+                  onClick={() => setShowCameraScan(true)}
                   className="h-9 shrink-0 gap-1.5 border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 font-bold text-xs cursor-pointer"
                 >
                   <Camera className="h-4 w-4 text-emerald-700" />
@@ -1932,10 +1842,16 @@ export default function PurchasesPage() {
                 onClick={() => void handleSavePurchaseBill()}
                 loading={saving}
                 disabled={saving || filledGridRows.length === 0}
-                className="w-full h-10 bg-emerald-700 hover:bg-emerald-800 font-extrabold text-sm gap-1.5 shadow-sm cursor-pointer"
+                className={`w-full h-10 font-extrabold text-sm gap-1.5 shadow-sm cursor-pointer ${
+                  editingBillId
+                    ? "bg-amber-600 hover:bg-amber-700 text-white"
+                    : "bg-emerald-700 hover:bg-emerald-800 text-white"
+                }`}
               >
                 <span>
-                  Save Purchase Bill ({filledGridRows.length} {filledGridRows.length === 1 ? "item" : "items"})
+                  {editingBillId
+                    ? `Update Purchase Bill (${filledGridRows.length} ${filledGridRows.length === 1 ? "item" : "items"})`
+                    : `Save Purchase Bill (${filledGridRows.length} ${filledGridRows.length === 1 ? "item" : "items"})`}
                 </span>
                 <ArrowRight className="h-4 w-4" />
               </Button>
@@ -2157,248 +2073,94 @@ export default function PurchasesPage() {
         )}
       </Modal>
 
-      {/* EDIT MODAL WITH BIDIRECTIONAL CALCULATOR */}
-      <Modal
-        open={!!editBill}
-        onClose={() => setEditBill(null)}
-        title={`Edit Purchase Item — ${editBill?.bill_number ?? ""}`}
-        size="lg"
-        footer={
-          <div className="flex gap-2 justify-end w-full">
-            <Button onClick={handleEdit} loading={saving}>
-              Update Purchase
-            </Button>
-            <Button variant="outline" onClick={() => setEditBill(null)}>
-              Cancel
-            </Button>
-          </div>
-        }
-      >
-        {(() => {
-          const editProduct = products.find((p) => p.id === editForm.productId);
-          return (
-            <form
-              onSubmit={handleEdit}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") {
-                  e.preventDefault();
-                }
-              }}
-              className="space-y-4 text-xs"
-            >
-              {/* Product and Supplier selection */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <SelectField
-                  label="Supplier"
-                  value={editForm.supplierId}
-                  onChange={(v) => setEditForm({ ...editForm, supplierId: v })}
-                  options={supplierOptions}
-                  required
-                />
-                <SelectField
-                  label="Product"
-                  value={editForm.productId}
-                  onChange={(v) => handleProductSelect(v, "edit")}
-                  options={productOptions}
-                  required
-                />
-              </div>
-
-              {/* Barcode & Different Barcode Options */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <label className="text-xs font-bold text-slate-800">
-                    Barcode (Scan with gun or type &amp; hit Enter)
-                  </label>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setScannerTarget("edit");
-                      setShowCameraScan(true);
-                    }}
-                    className="h-7 text-xs gap-1 border-emerald-300 bg-white"
-                  >
-                    <Camera className="h-3.5 w-3.5 text-emerald-700" />
-                    Scan Camera
-                  </Button>
-                </div>
-                <div className="relative">
-                  <ScanBarcode className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                  <input
-                    id="edit-purchase-barcode-input"
-                    value={editForm.barcode}
-                    onChange={(e) => handleBarcodeChange(e.target.value, "edit")}
-                    onKeyDown={(e) => handleBarcodeKeyDown(e, "edit")}
-                    placeholder="Scan gun on item barcode..."
-                    className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 font-mono text-xs font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                  />
-                </div>
-
-                {editProduct && (
-                  <div className="mt-2.5 pt-2 border-t border-slate-200 space-y-2">
-                    <label className="flex items-center gap-2 text-xs font-bold text-amber-950 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editForm.hasDifferentBarcode}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setEditForm((f) => ({
-                            ...f,
-                            hasDifferentBarcode: checked,
-                            barcode: checked ? (f.barcode !== editProduct.barcode ? f.barcode : "") : (editProduct.barcode ?? ""),
-                          }));
-                        }}
-                        className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
-                      />
-                      <Tag className="h-3.5 w-3.5 text-amber-700" />
-                      <span>This item has a DIFFERENT / NEW Barcode for this lot</span>
-                    </label>
-
-                    {editForm.hasDifferentBarcode && (
-                      <div className="ml-6 space-y-1.5">
-                        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={editForm.updateMasterBarcode}
-                            onChange={(e) => setEditForm((f) => ({ ...f, updateMasterBarcode: e.target.checked }))}
-                            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                          />
-                          <span>Update product's master catalog barcode</span>
-                        </label>
-                        <p className="text-[10px] text-slate-500">
-                          Cashiers at POS will be able to scan this new barcode immediately.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Quantity & Calculations */}
-              <div className="grid gap-3 sm:grid-cols-3">
+      {/* IN-TAB EDIT BILL BY BILL NUMBER MODAL (Alt+G) */}
+      {showEditLookupModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div className="flex items-center gap-2">
+                <FileEdit className="h-5 w-5 text-amber-600" />
                 <div>
-                  <label className="mb-1 block font-semibold text-slate-800">Quantity</label>
-                  <input
-                    id="edit-purchase-qty-input"
-                    type="number"
-                    step="any"
-                    min={1}
-                    value={editForm.quantity}
-                    onChange={(e) =>
-                      setEditForm((f) => recalculatePricing(f, { quantity: Number(e.target.value) }))
-                    }
-                    className="h-9 w-full rounded border border-slate-300 px-3 font-bold"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block font-semibold text-emerald-950">
-                    Total Item Bill (₹) <span className="text-[10px] text-emerald-700 font-bold">(Incl. GST)</span>
-                  </label>
-                  <input
-                    id="edit-purchase-total-bill-input"
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={editForm.totalBillAmount || ""}
-                    onChange={(e) =>
-                      setEditForm((f) =>
-                        recalculatePricing(f, { totalBillAmount: Number(e.target.value) || 0 })
-                      )
-                    }
-                    className="h-9 w-full rounded border-2 border-emerald-500 bg-emerald-50 px-3 font-bold text-right text-emerald-950"
-                  />
-                  <p className="mt-1 text-[10px] text-slate-500 text-right">
-                    Single: ₹{(editForm.quantity > 0 && editForm.totalBillAmount ? (editForm.totalBillAmount / editForm.quantity) : 0).toFixed(2)}/pc
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Open Purchase Bill to Edit
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Enter bill number or last digits (loads directly into Purchase Grid)
                   </p>
                 </div>
-
-                <div>
-                  <label className="mb-1 block font-semibold text-slate-800">
-                    Single Item Price (₹) <span className="text-[10px] text-emerald-700 font-bold">(Incl. GST)</span>
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={editForm.purchaseRate || ""}
-                    onChange={(e) =>
-                      setEditForm((f) =>
-                        recalculatePricing(f, { purchaseRate: Number(e.target.value) || 0 })
-                      )
-                    }
-                    className="h-9 w-full rounded border border-slate-300 px-3 font-bold text-right"
-                  />
-                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowEditLookupModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-              {/* Tax & Retail Rates */}
-              <div className="grid gap-3 sm:grid-cols-4">
-                <div>
-                  <label className="mb-1 block font-semibold text-slate-800">GST %</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={editForm.gstPercentage}
-                    onChange={(e) =>
-                      setEditForm((f) =>
-                        recalculatePricing(f, { gstPercentage: Number(e.target.value) || 0 })
-                      )
-                    }
-                    className="h-9 w-full rounded border border-slate-300 px-3 font-bold text-right"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-slate-700">Selling Price (₹)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={editForm.sellingPrice || ""}
-                    onChange={(e) => setEditForm({ ...editForm, sellingPrice: Number(e.target.value) })}
-                    className="h-9 w-full rounded border border-slate-300 px-3 text-right"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-slate-700">MRP (₹)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={editForm.mrp || ""}
-                    onChange={(e) => setEditForm({ ...editForm, mrp: Number(e.target.value) })}
-                    className="h-9 w-full rounded border border-slate-300 px-3 text-right"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-slate-700">Lot Number</label>
-                  <input
-                    value={editForm.lotNumber}
-                    onChange={(e) => setEditForm({ ...editForm, lotNumber: e.target.value })}
-                    className="h-9 w-full rounded border border-slate-300 px-3"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-slate-700">Expiry Date</label>
+            <form onSubmit={handleFindBillToEdit} className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
-                  type="date"
-                  value={editForm.expiryDate}
-                  onChange={(e) => setEditForm({ ...editForm, expiryDate: e.target.value })}
-                  className="h-9 w-full rounded border border-slate-300 px-3"
+                  ref={editBillDigitsInputRef}
+                  type="text"
+                  value={editBillDigits}
+                  onChange={(e) => {
+                    setEditBillDigits(e.target.value);
+                    setEditBillError("");
+                  }}
+                  placeholder="Bill number or last digits..."
+                  className="h-10 w-full rounded-lg border border-slate-300 pl-9 pr-3 font-mono text-sm font-bold text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                  autoFocus
                 />
               </div>
+              <Button type="submit" disabled={loadingBillToForm}>
+                {loadingBillToForm ? <Loader2 className="h-4 w-4 animate-spin" /> : "Find"}
+              </Button>
             </form>
-          );
-        })()}
-      </Modal>
+
+            {editBillError && (
+              <p className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
+                {editBillError}
+              </p>
+            )}
+
+            {editBillMatches.length > 1 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Matching Bills ({editBillMatches.length}) — ↑/↓ &amp; Enter to edit
+                </p>
+                <div className="max-h-56 overflow-y-auto divide-y rounded-xl border border-slate-200">
+                  {editBillMatches.map((m, idx) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={loadingBillToForm}
+                      onClick={() => void loadPurchaseBillIntoForm(m.id)}
+                      className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
+                        idx === editBillMatchIndex
+                          ? "bg-amber-50 ring-1 ring-inset ring-amber-400"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-slate-900">{m.bill_number}</p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {formatDate(m.invoice_date)} · {m.suppliers?.name ?? "Supplier"}
+                        </p>
+                      </div>
+                      <div className="ml-3 text-right shrink-0">
+                        <p className="font-bold text-slate-900">{formatPrice(m.total_amount)}</p>
+                        <p className="text-[10px] uppercase text-slate-500">{m.payment_type || "credit"}</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

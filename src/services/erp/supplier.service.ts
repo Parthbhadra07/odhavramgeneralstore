@@ -115,6 +115,107 @@ export const supplierService = {
     return insertRes.data as SupplierPayment;
   },
 
+  async updatePayment(params: {
+    paymentId: string;
+    supplierId: string;
+    amount: number;
+    paymentMethod: string;
+    referenceNumber?: string | null;
+    notes?: string | null;
+    paymentDate?: string;
+    purchaseBillId?: string | null;
+  }): Promise<SupplierPayment> {
+    const supabase = requireClient();
+    const { data: oldPayment, error: fetchErr } = await supabase
+      .from("supplier_payments")
+      .select("*")
+      .eq("id", params.paymentId)
+      .single();
+    if (fetchErr || !oldPayment) throw new Error("Payment record not found");
+
+    const oldAmount = Number(oldPayment.amount) || 0;
+    const newAmount = Number(params.amount) || 0;
+    const isAutoCashPur = String(oldPayment.reference_number || "").startsWith("CASH-PUR-");
+
+    const updatePayload: Record<string, unknown> = {
+      supplier_id: params.supplierId,
+      amount: newAmount,
+      payment_method: params.paymentMethod,
+      reference_number: params.referenceNumber ?? null,
+      notes: params.notes ?? null,
+      payment_date: params.paymentDate ?? oldPayment.payment_date,
+    };
+    if (params.purchaseBillId !== undefined) {
+      updatePayload.purchase_bill_id = params.purchaseBillId;
+    }
+
+    let updRes = await supabase
+      .from("supplier_payments")
+      .update(updatePayload)
+      .eq("id", params.paymentId)
+      .select()
+      .single();
+
+    if (updRes.error && updRes.error.message.includes("purchase_bill_id")) {
+      delete updatePayload.purchase_bill_id;
+      updRes = await supabase
+        .from("supplier_payments")
+        .update(updatePayload)
+        .eq("id", params.paymentId)
+        .select()
+        .single();
+    }
+    if (updRes.error) throw updRes.error;
+
+    if (!isAutoCashPur) {
+      if (oldPayment.supplier_id === params.supplierId) {
+        const delta = newAmount - oldAmount;
+        if (Math.abs(delta) > 0.001) {
+          const { data: supp } = await supabase
+            .from("suppliers")
+            .select("outstanding_amount")
+            .eq("id", params.supplierId)
+            .single();
+          const nextBal = Math.max(0, Number(supp?.outstanding_amount ?? 0) - delta);
+          await supabase
+            .from("suppliers")
+            .update({ outstanding_amount: nextBal, updated_at: new Date().toISOString() })
+            .eq("id", params.supplierId);
+        }
+      } else {
+        // Restore old supplier balance and deduct from new supplier
+        if (oldPayment.supplier_id) {
+          const { data: oldSupp } = await supabase
+            .from("suppliers")
+            .select("outstanding_amount")
+            .eq("id", oldPayment.supplier_id)
+            .single();
+          await supabase
+            .from("suppliers")
+            .update({
+              outstanding_amount: Number(oldSupp?.outstanding_amount ?? 0) + oldAmount,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", oldPayment.supplier_id);
+        }
+        const { data: newSupp } = await supabase
+          .from("suppliers")
+          .select("outstanding_amount")
+          .eq("id", params.supplierId)
+          .single();
+        await supabase
+          .from("suppliers")
+          .update({
+            outstanding_amount: Math.max(0, Number(newSupp?.outstanding_amount ?? 0) - newAmount),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", params.supplierId);
+      }
+    }
+
+    return updRes.data as SupplierPayment;
+  },
+
   async deletePayment(paymentId: string): Promise<void> {
     const supabase = requireClient();
     const { data: payment, error: pErr } = await supabase
@@ -207,6 +308,38 @@ export const supplierService = {
       .order("payment_date", { ascending: false });
     if (error) throw error;
     return (data ?? []) as SupplierPayment[];
+  },
+
+  async listAllPayments(): Promise<
+    (SupplierPayment & {
+      suppliers?: {
+        id: string;
+        name: string;
+        mobile?: string | null;
+        gst_number?: string | null;
+        address?: string | null;
+        outstanding_amount?: number;
+      } | null;
+    })[]
+  > {
+    const supabase = requireClient();
+    const { data, error } = await supabase
+      .from("supplier_payments")
+      .select("*, suppliers(id, name, mobile, gst_number, address, outstanding_amount)")
+      .order("payment_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (error) throw error;
+    return (data ?? []) as (SupplierPayment & {
+      suppliers?: {
+        id: string;
+        name: string;
+        mobile?: string | null;
+        gst_number?: string | null;
+        address?: string | null;
+        outstanding_amount?: number;
+      } | null;
+    })[];
   },
 
   async getPurchaseHistory(supplierId: string): Promise<PurchaseBill[]> {

@@ -111,6 +111,39 @@ export function numberToIndianWords(num: number): string {
   return `${result} Only`;
 }
 
+export type AgencyInvoiceTheme =
+  | "classic"
+  | "tally"
+  | "executive"
+  | "compact_ledger";
+
+export const AGENCY_INVOICE_THEMES: {
+  id: AgencyInvoiceTheme;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: "classic",
+    label: "Classic Wholesale",
+    description: "Present 13-col FMCG wholesale GST bill format",
+  },
+  {
+    id: "tally",
+    label: "Tally Prime GST",
+    description: "Authentic Tally Tax Invoice with Consignee/Buyer split & HSN Analysis",
+  },
+  {
+    id: "executive",
+    label: "Modern Executive",
+    description: "Navy B2B card layout with clean open-grid & summary panel",
+  },
+  {
+    id: "compact_ledger",
+    label: "Compact Ledger (Vyapar)",
+    description: "Sharp teal dual-box agency format tuned for crisp A4/Half-A4",
+  },
+];
+
 export interface AgencyInvoicePrintOptions {
   settings?: StoreSettings | null;
   customerBalance?: number;
@@ -119,6 +152,7 @@ export interface AgencyInvoicePrintOptions {
   pendingBills?: AgencyPendingBill[];
   includePendingBills?: boolean;
   printLayout?: "auto" | "half" | "full";
+  theme?: AgencyInvoiceTheme;
   includeStamp?: boolean;
   salesman?: string;
   beat?: string;
@@ -263,6 +297,25 @@ export function generateAgencyInvoiceHtml(
     { taxable: number; sgst: number; cgst: number; igst: number }
   > = {};
 
+  interface ComputedInvoiceRow {
+    idx: number;
+    hsn: string;
+    name: string;
+    unit: string;
+    mrp: number;
+    qty: number;
+    rate: number;
+    discPct: number;
+    disPctDisplay: string;
+    lineDiscount: number;
+    taxable: number;
+    gstPct: number;
+    halfPct: string;
+    halfTax: number;
+    lineNet: number;
+  }
+  const computedRows: ComputedInvoiceRow[] = [];
+
   const rowsHtml = items
     .map((item, idx) => {
       const d = itemDiscounts[idx];
@@ -317,6 +370,25 @@ export function generateAgencyInvoiceHtml(
             ? discPct.toFixed(0)
             : discPct.toFixed(2)
           : "";
+      const unit = (item as any).unit || "pcs";
+
+      computedRows.push({
+        idx: idx + 1,
+        hsn,
+        name: d.cleanName.toUpperCase(),
+        unit,
+        mrp,
+        qty,
+        rate,
+        discPct,
+        disPctDisplay,
+        lineDiscount,
+        taxable,
+        gstPct,
+        halfPct,
+        halfTax,
+        lineNet,
+      });
 
       return `<tr>
         <td style="text-align:center;">${idx + 1}</td>
@@ -552,12 +624,10 @@ export function generateAgencyInvoiceHtml(
       })
     : "";
 
-  const html = `<!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Tax Invoice - ${billNumber}</title>
-    <style>
+  const theme: AgencyInvoiceTheme = options?.theme || "classic";
+  const baseFont = isHalfPage ? "8.5px" : "10px";
+
+  const sharedBaseCss = `
       @page {
         size: A4 portrait;
         margin: ${isHalfPage ? "4mm 6mm 4mm 6mm" : "6mm 8mm 6mm 8mm"};
@@ -573,7 +643,7 @@ export function generateAgencyInvoiceHtml(
         background: #fff;
         color: #000;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-        font-size: ${isHalfPage ? "8.5px" : "10px"};
+        font-size: ${baseFont};
         line-height: ${isHalfPage ? "1.15" : "1.25"};
         width: 100%;
       }
@@ -619,6 +689,1027 @@ export function generateAgencyInvoiceHtml(
         position: relative;
         top: -5px;
       }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      .pending-bills-mini-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: ${isHalfPage ? "7.5px" : "8.5px"};
+        line-height: 1.15;
+      }
+      .pending-bills-mini-table th {
+        font-weight: 800;
+        border-top: 1px solid #000 !important;
+        border-bottom: 1px solid #000 !important;
+        border-left: none !important;
+        border-right: none !important;
+        padding: 1px 3px;
+        background: transparent !important;
+        text-transform: none;
+        font-size: ${isHalfPage ? "7.5px" : "8.5px"};
+        color: #000;
+      }
+      .pending-bills-mini-table td {
+        border: none !important;
+        padding: 1px 3px;
+        font-size: ${isHalfPage ? "7.5px" : "8.5px"};
+        color: #000;
+      }
+      .pending-bills-mini-table .pending-total-row td {
+        font-weight: 800;
+        border-top: 1px solid #000 !important;
+        border-bottom: 1px solid #000 !important;
+        padding: 1.5px 3px;
+      }
+      .pending-bills-mini-table .pending-inc-row td {
+        font-weight: 800;
+        border-bottom: 1px solid #000 !important;
+        padding: 1.5px 3px;
+      }
+  `;
+
+  // Helper: Compact Pending Khata Table HTML (for non-Classic templates)
+  const buildCompactPendingBoxHtml = (): string => {
+    if (!includePending) return "";
+    const totalPendingCount = pendingBills.length;
+    const totalPendingBillAmt = pendingBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
+    const totalPendingBalAmt = pendingBills.reduce((s, b) => s + (Number(b.pendingAmount) || 0), 0);
+    const maxDays = Math.max(...pendingBills.map((b) => Number(b.days) || 0), 0);
+    const incBillAmt = totalPendingBillAmt + finalTotal;
+    const incPendAmt = isCreditOrPending ? totalPendingBalAmt + finalTotal : totalPendingBalAmt;
+    const maxVisibleRows = isHalfPage ? 2 : 4;
+    const visibleBills = pendingBills.slice(0, maxVisibleRows);
+    const hiddenBills = pendingBills.slice(maxVisibleRows);
+
+    let pRows = visibleBills
+      .map((b) => {
+        return `<tr>
+          <td style="text-align:left;">${b.book || "—"}</td>
+          <td style="text-align:left;font-weight:700;">${b.billNo || "—"}</td>
+          <td style="text-align:center;">${b.billDate || "—"}</td>
+          <td style="text-align:right;">${(Number(b.billAmount) || 0).toFixed(2)}</td>
+          <td style="text-align:right;font-weight:700;">${(Number(b.pendingAmount) || 0).toFixed(2)}</td>
+          <td style="text-align:center;">${b.days ?? "—"}</td>
+        </tr>`;
+      })
+      .join("");
+
+    if (hiddenBills.length > 0) {
+      const hBill = hiddenBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
+      const hPend = hiddenBills.reduce((s, b) => s + (Number(b.pendingAmount) || 0), 0);
+      pRows += `<tr>
+        <td colspan="3" style="font-style:italic;text-align:left;">+ ${hiddenBills.length} older bills</td>
+        <td style="text-align:right;">${hBill.toFixed(2)}</td>
+        <td style="text-align:right;font-weight:700;">${hPend.toFixed(2)}</td>
+        <td></td>
+      </tr>`;
+    }
+
+    return `
+      <div style="border-top:1px solid #cbd5e1;padding:${isHalfPage ? "2px 6px" : "4px 8px"};background:#fffbeb;">
+        <div style="font-size:${isHalfPage ? "7.5px" : "8.5px"};font-weight:800;margin-bottom:2px;color:#000;">Pending Bills (Khata Outstanding)</div>
+        <table class="pending-bills-mini-table">
+          <thead>
+            <tr>
+              <th style="text-align:left;">Book</th>
+              <th style="text-align:left;">Bill No</th>
+              <th style="text-align:center;">Bill Date</th>
+              <th style="text-align:right;">Bill Amt</th>
+              <th style="text-align:right;">Pend Amt</th>
+              <th style="text-align:center;">Days</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${pRows}
+            <tr class="pending-total-row">
+              <td>Total</td>
+              <td>${totalPendingCount} Bills</td>
+              <td></td>
+              <td style="text-align:right;">${totalPendingBillAmt.toFixed(2)}</td>
+              <td style="text-align:right;">${totalPendingBalAmt.toFixed(2)}</td>
+              <td style="text-align:center;">Max ${maxDays}</td>
+            </tr>
+            <tr class="pending-inc-row">
+              <td colspan="2">Including This Bill</td>
+              <td style="text-align:center;">${totalPendingCount + 1} Bills</td>
+              <td style="text-align:right;">${incBillAmt.toFixed(2)}</td>
+              <td style="text-align:right;">${incPendAmt.toFixed(2)}</td>
+              <td></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  };
+
+  // =========================================================================
+  // THEME 2: TALLY PRIME GST TAX INVOICE (Authentic Tally ERP Structure)
+  // =========================================================================
+  if (theme === "tally") {
+    const tallyParticularRows = computedRows
+      .map(
+        (r) => `<tr class="tally-item-row">
+          <td style="text-align:center;">${r.idx}</td>
+          <td style="text-align:left;">
+            <span style="font-weight:700;">${r.name}</span>
+            ${r.mrp !== r.rate ? `<span style="font-size:${isHalfPage ? "6.5px" : "8px"};color:#444;"> (MRP: ₹${r.mrp.toFixed(2)})</span>` : ""}
+          </td>
+          <td style="text-align:center;font-family:monospace;">${r.hsn}</td>
+          <td style="text-align:right;font-weight:700;">${r.qty} ${r.unit}</td>
+          <td style="text-align:right;">${r.rate.toFixed(2)}</td>
+          <td style="text-align:center;">${r.unit}</td>
+          <td style="text-align:right;">${r.disPctDisplay ? `${r.disPctDisplay}%` : ""}</td>
+          <td style="text-align:right;font-weight:700;">${r.taxable.toFixed(2)}</td>
+        </tr>`
+      )
+      .join("");
+
+    const tallyTaxWords = numberToIndianWords(totalCgst + totalSgst);
+
+    const tallyHsnRows =
+      slabEntries.length > 0
+        ? slabEntries
+            .map(([pct, data]) => {
+              const rateNum = Number(pct) || 0;
+              const halfRate = (rateNum / 2).toFixed(2);
+              const totalTaxRow = data.cgst + data.sgst;
+              return `<tr>
+                <td style="text-align:center;">${rateNum.toFixed(2)}% Slab</td>
+                <td style="text-align:right;">${data.taxable.toFixed(2)}</td>
+                <td style="text-align:center;">${halfRate}%</td>
+                <td style="text-align:right;">${data.cgst.toFixed(2)}</td>
+                <td style="text-align:center;">${halfRate}%</td>
+                <td style="text-align:right;">${data.sgst.toFixed(2)}</td>
+                <td style="text-align:right;font-weight:700;">${totalTaxRow.toFixed(2)}</td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr>
+            <td style="text-align:center;">0.00%</td>
+            <td style="text-align:right;">${totalTaxable.toFixed(2)}</td>
+            <td style="text-align:center;">0.00%</td>
+            <td style="text-align:right;">0.00</td>
+            <td style="text-align:center;">0.00%</td>
+            <td style="text-align:right;">0.00</td>
+            <td style="text-align:right;font-weight:700;">0.00</td>
+          </tr>`;
+
+    return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Tax Invoice (Tally) - ${billNumber}</title>
+    <style>
+      ${sharedBaseCss}
+      .tally-top-caption {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        padding: ${isHalfPage ? "1px 2px 2px" : "2px 4px 4px"};
+      }
+      .tally-caption-title {
+        grid-column: 2;
+        font-size: ${isHalfPage ? "11px" : "14px"};
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        text-align: center;
+      }
+      .tally-copy-type {
+        grid-column: 3;
+        text-align: right;
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        font-style: italic;
+        color: #111;
+      }
+      .tally-frame {
+        border: 1.5px solid #000;
+        width: 100%;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: #fff;
+      }
+      .tally-top-grid {
+        display: flex;
+        border-bottom: 1px solid #000;
+      }
+      .tally-left-col {
+        width: 50%;
+        border-right: 1px solid #000;
+        display: flex;
+        flex-direction: column;
+      }
+      .tally-right-col {
+        width: 50%;
+      }
+      .tally-party-box {
+        padding: ${isHalfPage ? "2.5px 5px" : "4px 7px"};
+        border-bottom: 1px solid #000;
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        line-height: ${isHalfPage ? "1.2" : "1.3"};
+      }
+      .tally-party-box:last-child {
+        border-bottom: none;
+      }
+      .tally-muted-lbl {
+        font-size: ${isHalfPage ? "7px" : "8px"};
+        color: #333;
+      }
+      .tally-meta-table {
+        width: 100%;
+        height: 100%;
+        border-collapse: collapse;
+      }
+      .tally-meta-table td {
+        width: 50%;
+        border-right: 1px solid #000;
+        border-bottom: 1px solid #000;
+        padding: ${isHalfPage ? "2px 5px" : "3.5px 7px"};
+        vertical-align: top;
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+      }
+      .tally-meta-table td:last-child {
+        border-right: none;
+      }
+      .tally-meta-table tr:last-child td {
+        border-bottom: none;
+      }
+      .tally-items-wrap {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+      }
+      .tally-items-table {
+        width: 100%;
+        height: 100%;
+        border-collapse: collapse;
+      }
+      .tally-items-table th {
+        border: 1px solid #000;
+        border-top: none;
+        padding: ${isHalfPage ? "2px 3px" : "3.5px 5px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        font-weight: 800;
+        text-align: center;
+        background: #fff;
+      }
+      .tally-items-table th:first-child,
+      .tally-items-table td:first-child {
+        border-left: none;
+      }
+      .tally-items-table th:last-child,
+      .tally-items-table td:last-child {
+        border-right: none;
+      }
+      .tally-item-row td {
+        border-left: 1px solid #000;
+        border-right: 1px solid #000;
+        border-top: none;
+        border-bottom: none;
+        padding: ${isHalfPage ? "1.5px 4px" : "3px 5px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        vertical-align: top;
+      }
+      .tally-spacer-row td {
+        border-left: 1px solid #000;
+        border-right: 1px solid #000;
+        border-top: none;
+        border-bottom: none;
+        height: ${isHalfPage ? "6px" : "24px"};
+      }
+      .tally-ledger-row td {
+        border-left: 1px solid #000;
+        border-right: 1px solid #000;
+        border-top: none;
+        border-bottom: none;
+        padding: ${isHalfPage ? "1px 4px" : "2px 5px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        font-style: italic;
+        font-weight: 700;
+      }
+      .tally-total-row td {
+        border-top: 1px solid #000;
+        border-bottom: 1px solid #000;
+        border-left: 1px solid #000;
+        border-right: 1px solid #000;
+        padding: ${isHalfPage ? "2.5px 4px" : "4px 5px"};
+        font-size: ${isHalfPage ? "8.5px" : "10.5px"};
+        font-weight: 900;
+      }
+      .tally-words-bar {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        border-bottom: 1px solid #000;
+        padding: ${isHalfPage ? "2px 5px" : "4px 7px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+      }
+      .tally-hsn-table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+      .tally-hsn-table th,
+      .tally-hsn-table td {
+        border: 1px solid #000;
+        border-top: none;
+        padding: ${isHalfPage ? "1.5px 4px" : "2.5px 5px"};
+        font-size: ${isHalfPage ? "7px" : "8.5px"};
+      }
+      .tally-hsn-table th:first-child,
+      .tally-hsn-table td:first-child {
+        border-left: none;
+      }
+      .tally-hsn-table th:last-child,
+      .tally-hsn-table td:last-child {
+        border-right: none;
+      }
+      .tally-footer-grid {
+        display: flex;
+        border-top: 1px solid #000;
+      }
+      .tally-footer-left {
+        width: 52%;
+        border-right: 1px solid #000;
+        padding: ${isHalfPage ? "3px 6px" : "5px 8px"};
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        font-size: ${isHalfPage ? "7px" : "8.5px"};
+      }
+      .tally-footer-right {
+        width: 48%;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .tally-bank-box {
+        border-bottom: 1px solid #000;
+        padding: ${isHalfPage ? "2.5px 6px" : "4px 8px"};
+        font-size: ${isHalfPage ? "7.5px" : "8.5px"};
+      }
+      .tally-sign-box {
+        padding: ${isHalfPage ? "3px 6px" : "5px 8px"};
+        text-align: right;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: flex-end;
+        min-height: ${isHalfPage ? "46px" : "70px"};
+        font-size: ${isHalfPage ? "8px" : "9.5px"};
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page-container">
+      <div class="tally-top-caption">
+        <div class="tally-caption-title">Tax Invoice</div>
+        <div class="tally-copy-type">(ORIGINAL FOR RECIPIENT)</div>
+      </div>
+      <div class="tally-frame">
+        <div>
+          <div class="tally-top-grid">
+            <div class="tally-left-col">
+              <div class="tally-party-box">
+                <div style="font-weight:900;font-size:${isHalfPage ? "10px" : "12px"};">${storeName}</div>
+                <div>${storeAddress}</div>
+                <div><strong>GSTIN/UIN:</strong> ${gstNo} &bull; <strong>Ph:</strong> ${storeMobile}</div>
+              </div>
+              <div class="tally-party-box">
+                <div class="tally-muted-lbl">Consignee (Ship to)</div>
+                <div style="font-weight:800;">${custName}</div>
+                <div>${options?.buyerAddress || "Local Delivery"} &bull; <strong>Ph:</strong> ${custMobile}</div>
+                ${options?.buyerGstin ? `<div><strong>GSTIN/UIN:</strong> ${options.buyerGstin}</div>` : ""}
+              </div>
+              <div class="tally-party-box">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                  <div>
+                    <div class="tally-muted-lbl">Buyer (Bill to)</div>
+                    <div style="font-weight:800;">${custName}</div>
+                    <div>${options?.buyerAddress || "—"} &bull; <strong>Ph:</strong> ${custMobile}</div>
+                    <div><strong>GSTIN/UIN:</strong> ${options?.buyerGstin || "Unregistered / Consumer"}</div>
+                  </div>
+                  <div style="text-align:right;border:1px solid #000;padding:2px 5px;background:#f8fafc;flex-shrink:0;">
+                    <div style="font-size:7px;font-weight:800;text-transform:uppercase;">Party Ledger</div>
+                    <div style="font-size:${isHalfPage ? "8.5px" : "10px"};font-weight:900;">₹${partyClosingBal.toFixed(2)}</div>
+                    <div style="font-size:7px;">Prev: ₹${partyPrevBal.toFixed(2)}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="tally-right-col">
+              <table class="tally-meta-table">
+                <tr>
+                  <td><div class="tally-muted-lbl">Invoice No.</div><strong>${billNumber}</strong></td>
+                  <td><div class="tally-muted-lbl">Dated</div><strong>${invDate}</strong></td>
+                </tr>
+                <tr>
+                  <td><div class="tally-muted-lbl">Delivery Note</div><span>—</span></td>
+                  <td><div class="tally-muted-lbl">Mode/Terms of Payment</div><strong>${invMode}</strong></td>
+                </tr>
+                <tr>
+                  <td><div class="tally-muted-lbl">Due Date</div><strong>${options?.dueDate || invDate}</strong></td>
+                  <td><div class="tally-muted-lbl">Salesman / Beat</div><span>${options?.salesman || "Direct"}${options?.beat ? ` / ${options.beat}` : ""}</span></td>
+                </tr>
+                <tr>
+                  <td><div class="tally-muted-lbl">Motor Vehicle No.</div><span>${options?.vehicleNo || "—"}</span></td>
+                  <td><div class="tally-muted-lbl">Destination</div><span>${options?.buyerAddress ? options.buyerAddress.slice(0, 26) : "Local"}</span></td>
+                </tr>
+                <tr>
+                  <td colspan="2"><div class="tally-muted-lbl">Terms of Delivery / Narration</div><span>${sale.notes || "Direct Counter / Agency Dispatch"}</span></td>
+                </tr>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="tally-items-wrap">
+          <table class="tally-items-table">
+            <thead>
+              <tr>
+                <th style="width:4%;">Sl No.</th>
+                <th style="width:39%;text-align:left;">Description of Goods</th>
+                <th style="width:10%;">HSN/SAC</th>
+                <th style="width:11%;">Quantity</th>
+                <th style="width:10%;">Rate</th>
+                <th style="width:5%;">per</th>
+                <th style="width:7%;">Disc. %</th>
+                <th style="width:14%;text-align:right;">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tallyParticularRows}
+              <tr class="tally-spacer-row">
+                <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+              </tr>
+              ${totalCgst > 0 ? `<tr class="tally-ledger-row">
+                <td></td>
+                <td style="text-align:right;padding-right:10px;">Output CGST</td>
+                <td></td><td></td><td></td><td></td><td></td>
+                <td style="text-align:right;">${totalCgst.toFixed(2)}</td>
+              </tr>` : ""}
+              ${totalSgst > 0 ? `<tr class="tally-ledger-row">
+                <td></td>
+                <td style="text-align:right;padding-right:10px;">Output SGST</td>
+                <td></td><td></td><td></td><td></td><td></td>
+                <td style="text-align:right;">${totalSgst.toFixed(2)}</td>
+              </tr>` : ""}
+              ${Math.abs(roundOff) > 0.001 ? `<tr class="tally-ledger-row">
+                <td></td>
+                <td style="text-align:right;padding-right:10px;">Round Off</td>
+                <td></td><td></td><td></td><td></td><td></td>
+                <td style="text-align:right;">${roundOff > 0 ? `+${roundOff.toFixed(2)}` : roundOff.toFixed(2)}</td>
+              </tr>` : ""}
+              <tr class="tally-total-row">
+                <td></td>
+                <td style="text-align:right;">Total</td>
+                <td></td>
+                <td style="text-align:right;">${totalQty}</td>
+                <td></td><td></td><td></td>
+                <td style="text-align:right;">₹ ${finalTotal.toFixed(2)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div>
+          <div class="tally-words-bar">
+            <div><span class="tally-muted-lbl">Amount Chargeable (in words): </span><strong>INR ${amountWords}</strong></div>
+            <div style="font-style:italic;">E. &amp; O.E</div>
+          </div>
+
+          <table class="tally-hsn-table">
+            <thead>
+              <tr>
+                <th rowspan="2" style="width:18%;">Tax Slab</th>
+                <th rowspan="2" style="width:18%;text-align:right;">Taxable Value</th>
+                <th colspan="2" style="width:24%;">Central Tax</th>
+                <th colspan="2" style="width:24%;">State Tax</th>
+                <th rowspan="2" style="width:16%;text-align:right;">Total Tax Amount</th>
+              </tr>
+              <tr>
+                <th style="width:10%;">Rate</th>
+                <th style="width:14%;text-align:right;">Amount</th>
+                <th style="width:10%;">Rate</th>
+                <th style="width:14%;text-align:right;">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tallyHsnRows}
+              <tr style="font-weight:900;background:#f8fafc;">
+                <td style="text-align:right;">Total</td>
+                <td style="text-align:right;">${totalTaxable.toFixed(2)}</td>
+                <td></td>
+                <td style="text-align:right;">${totalCgst.toFixed(2)}</td>
+                <td></td>
+                <td style="text-align:right;">${totalSgst.toFixed(2)}</td>
+                <td style="text-align:right;">${(totalCgst + totalSgst).toFixed(2)}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div style="padding:${isHalfPage ? "2px 5px" : "3px 7px"};font-size:${isHalfPage ? "7px" : "8.5px"};border-bottom:1px solid #000;">
+            <span class="tally-muted-lbl">Tax Amount (in words) : </span><strong>INR ${tallyTaxWords}</strong>
+          </div>
+
+          ${buildCompactPendingBoxHtml()}
+
+          <div class="tally-footer-grid">
+            <div class="tally-footer-left">
+              <div>
+                <div style="font-weight:800;text-decoration:underline;margin-bottom:2px;">Declaration</div>
+                <div>We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.</div>
+                <div style="margin-top:2px;font-size:${isHalfPage ? "6.5px" : "7.5px"};">${termsHtml}</div>
+              </div>
+              <div style="margin-top:6px;padding-top:4px;border-top:1px dashed #94a3b8;font-weight:700;">
+                Customer's Seal and Signature
+              </div>
+            </div>
+            <div class="tally-footer-right">
+              <div class="tally-bank-box">
+                <div style="font-weight:800;text-decoration:underline;margin-bottom:1px;">Company's Bank Details</div>
+                <div>Bank Name: <strong>${bankName}</strong></div>
+                <div>A/c No.: <strong>${bankAcc}</strong> &bull; IFS Code: <strong>${bankIfsc}</strong>${bankBranch ? ` (${bankBranch})` : ""}</div>
+              </div>
+              <div class="tally-sign-box">
+                <div style="font-weight:800;">for ${storeName}</div>
+                <div style="margin:2px 0;">${shopStampHtml}</div>
+                <div style="font-weight:700;border-top:1px solid #000;padding-top:1px;">Authorised Signatory</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style="text-align:center;font-size:${isHalfPage ? "7px" : "8px"};color:#444;padding-top:2px;">
+        This is a Computer Generated Invoice
+      </div>
+    </div>
+  </body>
+</html>`;
+  }
+
+  // =========================================================================
+  // THEME 3: MODERN EXECUTIVE B2B (Dark Navy Header + 3-Card Top + Open Grid)
+  // =========================================================================
+  if (theme === "executive") {
+    const execRows = computedRows
+      .map(
+        (r, i) => `<tr style="background:${i % 2 === 1 ? "#f8fafc" : "#ffffff"};">
+          <td style="text-align:center;color:#64748b;">${r.idx}</td>
+          <td style="text-align:left;">
+            <div style="font-weight:700;color:#0f172a;">${r.name}</div>
+            <div style="font-size:${isHalfPage ? "6.5px" : "7.5px"};color:#64748b;font-family:monospace;">HSN: ${r.hsn} &bull; MRP: ₹${r.mrp.toFixed(2)}</div>
+          </td>
+          <td style="text-align:center;font-weight:700;">${r.qty} ${r.unit}</td>
+          <td style="text-align:right;">₹${r.rate.toFixed(2)}</td>
+          <td style="text-align:right;">${r.disPctDisplay ? `${r.disPctDisplay}%` : "—"}</td>
+          <td style="text-align:right;">₹${r.taxable.toFixed(2)}</td>
+          <td style="text-align:center;">${r.gstPct}%</td>
+          <td style="text-align:right;">₹${(r.halfTax * 2).toFixed(2)}</td>
+          <td style="text-align:right;font-weight:800;color:#0f172a;">₹${r.lineNet.toFixed(2)}</td>
+        </tr>`
+      )
+      .join("");
+
+    const execSlabs =
+      slabEntries.length > 0
+        ? slabEntries
+            .map(([pct, data]) => {
+              return `<tr>
+                <td style="text-align:center;">${Number(pct).toFixed(0)}%</td>
+                <td style="text-align:right;">₹${data.taxable.toFixed(2)}</td>
+                <td style="text-align:right;">₹${data.cgst.toFixed(2)}</td>
+                <td style="text-align:right;">₹${data.sgst.toFixed(2)}</td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td style="text-align:center;">0%</td><td style="text-align:right;">₹${totalTaxable.toFixed(2)}</td><td style="text-align:right;">₹0.00</td><td style="text-align:right;">₹0.00</td></tr>`;
+
+    return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Tax Invoice - ${billNumber}</title>
+    <style>
+      ${sharedBaseCss}
+      .exec-shell {
+        border: 1px solid #cbd5e1;
+        border-radius: 4px;
+        overflow: hidden;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: #fff;
+      }
+      .exec-banner {
+        background: #0f172a;
+        color: #fff;
+        padding: ${isHalfPage ? "6px 10px" : "10px 14px"};
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .exec-cards {
+        display: grid;
+        grid-template-columns: 1.3fr 1fr 0.9fr;
+        gap: ${isHalfPage ? "5px" : "8px"};
+        padding: ${isHalfPage ? "5px 8px" : "8px 12px"};
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .exec-card {
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 4px;
+        padding: ${isHalfPage ? "4px 6px" : "6px 9px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+      }
+      .exec-card-lbl {
+        font-size: ${isHalfPage ? "6.5px" : "7.5px"};
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #1e40af;
+        margin-bottom: 2px;
+      }
+      .exec-table th {
+        background: #1e293b;
+        color: #fff;
+        font-size: ${isHalfPage ? "7.5px" : "8.5px"};
+        font-weight: 700;
+        padding: ${isHalfPage ? "3px 4px" : "5px 6px"};
+        border: none;
+        text-transform: uppercase;
+      }
+      .exec-table td {
+        border-bottom: 1px solid #e2e8f0;
+        border-left: none;
+        border-right: none;
+        padding: ${isHalfPage ? "2.5px 4px" : "4px 6px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+      }
+      .exec-bottom {
+        display: grid;
+        grid-template-columns: 1.35fr 1fr;
+        gap: ${isHalfPage ? "6px" : "10px"};
+        padding: ${isHalfPage ? "5px 8px" : "8px 12px"};
+        border-top: 2px solid #0f172a;
+        background: #fff;
+      }
+      .exec-mini-th {
+        background: #f1f5f9;
+        color: #334155;
+        font-weight: 800;
+        font-size: ${isHalfPage ? "7px" : "8px"};
+        padding: 2px 4px;
+        border: 1px solid #cbd5e1;
+      }
+      .exec-mini-td {
+        font-size: ${isHalfPage ? "7px" : "8px"};
+        padding: 2px 4px;
+        border: 1px solid #cbd5e1;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page-container">
+      <div class="exec-shell">
+        <div>
+          <div class="exec-banner">
+            <div>
+              <div style="font-size:${isHalfPage ? "13px" : "17px"};font-weight:900;letter-spacing:-0.01em;">${storeName}</div>
+              <div style="font-size:${isHalfPage ? "7.5px" : "9px"};color:#cbd5e1;">${storeAddress}</div>
+              <div style="font-size:${isHalfPage ? "7.5px" : "9px"};color:#93c5fd;margin-top:1px;">
+                <strong>GSTIN:</strong> ${gstNo} &bull; <strong>Ph:</strong> ${storeMobile}
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:${isHalfPage ? "8px" : "9.5px"};font-weight:800;color:#93c5fd;letter-spacing:0.12em;">TAX INVOICE</div>
+              <div style="display:inline-block;background:#fff;color:#0f172a;font-family:monospace;font-weight:900;font-size:${isHalfPage ? "12px" : "16px"};padding:2px 8px;border-radius:3px;margin-top:2px;">
+                ${billNumber}
+              </div>
+              <div style="font-size:${isHalfPage ? "7.5px" : "9px"};color:#e2e8f0;margin-top:2px;">Date: <strong>${invDate}</strong></div>
+            </div>
+          </div>
+
+          <div class="exec-cards">
+            <div class="exec-card">
+              <div class="exec-card-lbl">Billed &amp; Shipped To</div>
+              <div style="font-weight:900;font-size:${isHalfPage ? "9px" : "11px"};color:#0f172a;">${custName}</div>
+              <div>Ph: <strong>${custMobile}</strong>${options?.buyerGstin ? ` &bull; GSTIN: ${options.buyerGstin}` : ""}</div>
+              ${options?.buyerAddress ? `<div style="color:#475569;">${options.buyerAddress}</div>` : ""}
+            </div>
+            <div class="exec-card">
+              <div class="exec-card-lbl">Dispatch Details</div>
+              <div>Mode: <strong>${invMode}</strong> &bull; Due: <strong>${options?.dueDate || invDate}</strong></div>
+              <div>Vehicle: <strong>${options?.vehicleNo || "—"}</strong></div>
+              <div>Salesman: <strong>${options?.salesman || "—"}</strong>${options?.beat ? ` (${options.beat})` : ""}</div>
+            </div>
+            <div class="exec-card" style="background:#eff6ff;border-color:#bfdbfe;text-align:right;">
+              <div class="exec-card-lbl">Account Summary</div>
+              <div>Prev Balance: <strong>₹${partyPrevBal.toFixed(2)}</strong></div>
+              <div>Current Bill: <strong>₹${finalTotal.toFixed(2)}</strong></div>
+              <div style="margin-top:2px;font-weight:900;font-size:${isHalfPage ? "9.5px" : "11.5px"};color:#1e3a8a;">
+                Closing: ₹${partyClosingBal.toFixed(2)}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="flex:1;overflow:hidden;">
+          <table class="exec-table">
+            <thead>
+              <tr>
+                <th style="width:4%;">#</th>
+                <th style="width:32%;text-align:left;">Item &amp; HSN</th>
+                <th style="width:9%;">Qty</th>
+                <th style="width:10%;text-align:right;">Rate</th>
+                <th style="width:7%;text-align:right;">Disc</th>
+                <th style="width:11%;text-align:right;">Taxable</th>
+                <th style="width:6%;">GST</th>
+                <th style="width:9%;text-align:right;">Tax Amt</th>
+                <th style="width:12%;text-align:right;">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${execRows}
+            </tbody>
+          </table>
+          ${buildCompactPendingBoxHtml()}
+        </div>
+
+        <div class="exec-bottom">
+          <div style="display:flex;flex-direction:column;justify-content:space-between;gap:4px;">
+            <div>
+              <table>
+                <thead>
+                  <tr>
+                    <th class="exec-mini-th">GST %</th>
+                    <th class="exec-mini-th" style="text-align:right;">Taxable</th>
+                    <th class="exec-mini-th" style="text-align:right;">CGST</th>
+                    <th class="exec-mini-th" style="text-align:right;">SGST</th>
+                  </tr>
+                </thead>
+                <tbody>${execSlabs}</tbody>
+              </table>
+              <div style="margin-top:4px;padding:3px 6px;background:#f0f9ff;border-left:3px solid #1d4ed8;font-size:${isHalfPage ? "7.5px" : "8.5px"};">
+                <strong>In Words:</strong> ${amountWords}
+              </div>
+            </div>
+            <div style="font-size:${isHalfPage ? "7px" : "8px"};color:#334155;">
+              <div><strong>Bank:</strong> ${bankName} &bull; <strong>A/C:</strong> ${bankAcc} &bull; <strong>IFSC:</strong> ${bankIfsc}</div>
+              <div style="margin-top:2px;color:#64748b;">${termsHtml}</div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;justify-content:space-between;">
+            <table style="border:1px solid #cbd5e1;font-size:${isHalfPage ? "8px" : "9.5px"};">
+              <tr><td style="padding:2px 6px;border-bottom:1px solid #e2e8f0;">Taxable Subtotal</td><td style="padding:2px 6px;border-bottom:1px solid #e2e8f0;text-align:right;">₹${totalTaxable.toFixed(2)}</td></tr>
+              <tr><td style="padding:2px 6px;border-bottom:1px solid #e2e8f0;">SGST + CGST</td><td style="padding:2px 6px;border-bottom:1px solid #e2e8f0;text-align:right;">₹${(totalSgst + totalCgst).toFixed(2)}</td></tr>
+              ${totalDiscountAmount > 0 ? `<tr><td style="padding:2px 6px;border-bottom:1px solid #e2e8f0;">Discount Saved</td><td style="padding:2px 6px;border-bottom:1px solid #e2e8f0;text-align:right;">-₹${totalDiscountAmount.toFixed(2)}</td></tr>` : ""}
+              <tr style="background:#0f172a;color:#fff;font-weight:900;font-size:${isHalfPage ? "10px" : "12px"};">
+                <td style="padding:4px 6px;">NET PAYABLE (${totalQty} Qty)</td>
+                <td style="padding:4px 6px;text-align:right;">₹${finalTotal.toFixed(2)}</td>
+              </tr>
+              <tr style="background:#eff6ff;font-weight:800;">
+                <td style="padding:3px 6px;">Closing Khata Balance</td>
+                <td style="padding:3px 6px;text-align:right;">₹${partyClosingBal.toFixed(2)}</td>
+              </tr>
+            </table>
+            <div style="display:flex;justify-content:space-between;align-items:flex-end;padding-top:4px;">
+              <div style="font-size:${isHalfPage ? "7px" : "8px"};color:#64748b;">Receiver's Sign</div>
+              <div style="text-align:right;">
+                <div style="font-size:${isHalfPage ? "7.5px" : "8.5px"};font-weight:800;">For, ${storeName}</div>
+                <div style="margin:2px 0;">${shopStampHtml}</div>
+                <div style="font-size:${isHalfPage ? "7px" : "8px"};border-top:1px solid #0f172a;padding-top:1px;display:inline-block;">Authorized Signatory</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`;
+  }
+
+  // =========================================================================
+  // THEME 4: COMPACT LEDGER (Vyapar / Marg Teal Double-Box Format)
+  // =========================================================================
+  if (theme === "compact_ledger") {
+    const compactRows = computedRows
+      .map(
+        (r) => `<tr>
+          <td style="text-align:center;">${r.idx}</td>
+          <td style="text-align:left;font-weight:700;">${r.name}</td>
+          <td style="text-align:center;font-family:monospace;">${r.hsn}</td>
+          <td style="text-align:center;font-weight:700;">${r.qty} ${r.unit}</td>
+          <td style="text-align:right;">${r.mrp.toFixed(2)}</td>
+          <td style="text-align:right;">${r.rate.toFixed(2)}</td>
+          <td style="text-align:right;">${r.disPctDisplay ? `${r.disPctDisplay}%` : ""}</td>
+          <td style="text-align:right;">${r.taxable.toFixed(2)}</td>
+          <td style="text-align:right;">${(r.halfTax * 2).toFixed(2)} (${r.gstPct}%)</td>
+          <td style="text-align:right;font-weight:800;">${r.lineNet.toFixed(2)}</td>
+        </tr>`
+      )
+      .join("");
+
+    return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Tax Invoice - ${billNumber}</title>
+    <style>
+      ${sharedBaseCss}
+      .vy-box {
+        border: 1.5px solid #0f766e;
+        width: 100%;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: #fff;
+      }
+      .vy-top-title {
+        background: #0f766e;
+        color: #fff;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: ${isHalfPage ? "3px 8px" : "5px 10px"};
+        font-weight: 900;
+      }
+      .vy-header-split {
+        display: flex;
+        border-bottom: 1px solid #0f766e;
+      }
+      .vy-seller {
+        flex: 1.25;
+        padding: ${isHalfPage ? "4px 7px" : "7px 10px"};
+        border-right: 1px solid #0f766e;
+      }
+      .vy-meta {
+        flex: 1;
+        padding: ${isHalfPage ? "4px 7px" : "7px 10px"};
+        background: #f0fdfa;
+        font-size: ${isHalfPage ? "8px" : "9.5px"};
+      }
+      .vy-party-strip {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-bottom: 1px solid #0f766e;
+        padding: ${isHalfPage ? "4px 7px" : "6px 10px"};
+        background: #ffffff;
+      }
+      .vy-table th {
+        background: #ccfbf1;
+        color: #134e4a;
+        border: 1px solid #0f766e;
+        border-top: none;
+        padding: ${isHalfPage ? "2.5px 3px" : "4px 4px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        font-weight: 900;
+      }
+      .vy-table td {
+        border: 1px solid #99f6e4;
+        padding: ${isHalfPage ? "2px 3px" : "3px 4px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+      }
+      .vy-table th:first-child, .vy-table td:first-child { border-left: none; }
+      .vy-table th:last-child, .vy-table td:last-child { border-right: none; }
+      .vy-bottom {
+        display: flex;
+        border-top: 1.5px solid #0f766e;
+      }
+      .vy-bottom-left {
+        flex: 1.35;
+        border-right: 1px solid #0f766e;
+        padding: ${isHalfPage ? "4px 7px" : "6px 9px"};
+        font-size: ${isHalfPage ? "7.5px" : "9px"};
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .vy-bottom-right {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page-container">
+      <div class="vy-box">
+        <div>
+          <div class="vy-top-title">
+            <span style="font-size:${isHalfPage ? "10px" : "12px"};letter-spacing:0.06em;">GST TAX INVOICE</span>
+            <span style="font-family:monospace;font-size:${isHalfPage ? "11px" : "14px"};">#${billNumber} &bull; ${invDate}</span>
+          </div>
+          <div class="vy-header-split">
+            <div class="vy-seller">
+              <div style="font-size:${isHalfPage ? "13px" : "16px"};font-weight:900;color:#0f766e;">${storeName}</div>
+              <div style="font-size:${isHalfPage ? "8px" : "9px"};">${storeAddress}</div>
+              <div style="font-size:${isHalfPage ? "8px" : "9px"};margin-top:2px;"><strong>Mob:</strong> ${storeMobile} &bull; <strong>GSTIN:</strong> ${gstNo}</div>
+            </div>
+            <div class="vy-meta">
+              <div><strong>Pay Mode:</strong> ${invMode} &bull; <strong>Due:</strong> ${options?.dueDate || invDate}</div>
+              ${options?.vehicleNo ? `<div><strong>Vehicle:</strong> ${options.vehicleNo}</div>` : ""}
+              ${options?.salesman || options?.beat ? `<div><strong>Salesman/Beat:</strong> ${options?.salesman || "—"} ${options?.beat ? `/ ${options.beat}` : ""}</div>` : ""}
+              <div style="margin-top:2px;color:#0f766e;font-weight:800;">Prev Bal: ₹${partyPrevBal.toFixed(2)} | Closing: ₹${partyClosingBal.toFixed(2)}</div>
+            </div>
+          </div>
+          <div class="vy-party-strip">
+            <div>
+              <span style="font-size:7.5px;font-weight:800;color:#0f766e;text-transform:uppercase;">Bill To:</span>
+              <span style="font-weight:900;font-size:${isHalfPage ? "10px" : "11.5px"};margin-left:4px;">${custName}</span>
+              <span style="font-size:${isHalfPage ? "8px" : "9px"};margin-left:8px;">Ph: ${custMobile}</span>
+              ${options?.buyerGstin ? `<span style="font-size:${isHalfPage ? "8px" : "9px"};margin-left:8px;">GSTIN: ${options.buyerGstin}</span>` : ""}
+              ${options?.buyerAddress ? `<div style="font-size:${isHalfPage ? "7.5px" : "8.5px"};color:#444;">${options.buyerAddress}</div>` : ""}
+            </div>
+            <div style="background:#0f766e;color:#fff;padding:2px 8px;border-radius:3px;text-align:right;flex-shrink:0;">
+              <div style="font-size:7px;text-transform:uppercase;">Net Party Balance</div>
+              <div style="font-size:${isHalfPage ? "10px" : "12px"};font-weight:900;">₹${partyClosingBal.toFixed(2)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="flex:1;display:flex;flex-direction:column;">
+          <table class="vy-table">
+            <thead>
+              <tr>
+                <th style="width:4%;">#</th>
+                <th style="width:31%;text-align:left;">Item Name</th>
+                <th style="width:9%;">HSN</th>
+                <th style="width:8%;">Qty</th>
+                <th style="width:7%;">MRP</th>
+                <th style="width:8%;">Rate</th>
+                <th style="width:6%;">Dis%</th>
+                <th style="width:9%;">Taxable</th>
+                <th style="width:9%;">GST</th>
+                <th style="width:9%;text-align:right;">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${compactRows}
+              <tr style="background:#f0fdfa;font-weight:900;border-top:1.5px solid #0f766e;">
+                <td colspan="3" style="text-align:right;">Totals:</td>
+                <td style="text-align:center;">${totalQty}</td>
+                <td></td>
+                <td style="text-align:right;">${totalGross.toFixed(2)}</td>
+                <td style="text-align:right;">${totalDiscountAmount > 0 ? totalDiscountAmount.toFixed(2) : ""}</td>
+                <td style="text-align:right;">${totalTaxable.toFixed(2)}</td>
+                <td style="text-align:right;">${(totalCgst + totalSgst).toFixed(2)}</td>
+                <td style="text-align:right;">${totalItemAmount.toFixed(2)}</td>
+              </tr>
+            </tbody>
+          </table>
+          ${buildCompactPendingBoxHtml()}
+        </div>
+
+        <div class="vy-bottom">
+          <div class="vy-bottom-left">
+            <div>
+              <div style="font-weight:800;color:#0f766e;margin-bottom:2px;">Amount in Words: <span style="color:#000;">${amountWords}</span></div>
+              <div style="font-family:monospace;font-size:${isHalfPage ? "7.5px" : "8.5px"};"><strong>Bank:</strong> ${bankName} | <strong>A/C:</strong> ${bankAcc} | <strong>IFSC:</strong> ${bankIfsc}</div>
+            </div>
+            <div style="font-size:${isHalfPage ? "7px" : "8px"};color:#333;margin-top:3px;">${termsHtml}</div>
+          </div>
+          <div class="vy-bottom-right">
+            <table style="border-collapse:collapse;font-size:${isHalfPage ? "8px" : "9.5px"};">
+              <tr><td style="padding:2px 6px;border-bottom:1px solid #99f6e4;">Previous Balance</td><td style="padding:2px 6px;border-bottom:1px solid #99f6e4;text-align:right;">₹${partyPrevBal.toFixed(2)}</td></tr>
+              <tr><td style="padding:2px 6px;border-bottom:1px solid #99f6e4;">Current Bill Amt</td><td style="padding:2px 6px;border-bottom:1px solid #99f6e4;text-align:right;">₹${finalTotal.toFixed(2)}</td></tr>
+              <tr style="background:#0f766e;color:#fff;font-weight:900;font-size:${isHalfPage ? "10px" : "12px"};"><td style="padding:3px 6px;">NET PAYABLE</td><td style="padding:3px 6px;text-align:right;">₹${finalTotal.toFixed(2)}</td></tr>
+            </table>
+            <div style="padding:${isHalfPage ? "3px 6px" : "5px 8px"};text-align:right;display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;min-height:${isHalfPage ? "46px" : "68px"};">
+              <div style="font-size:${isHalfPage ? "7.5px" : "9px"};font-weight:800;color:#0f766e;">For ${storeName}</div>
+              <div>${shopStampHtml}</div>
+              <div style="font-size:${isHalfPage ? "7px" : "8.5px"};border-top:1px solid #000;padding-top:1px;">Authorised Signatory</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`;
+  }
+
+  // =========================================================================
+  // THEME 1: CLASSIC WHOLESALE (Present 13-Col FMCG Wholesale GST Format)
+  // =========================================================================
+  const themeCss = "";
+
+  const html = `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Tax Invoice - ${billNumber}</title>
+    <style>
+      ${sharedBaseCss}
       .page-border {
         position: relative;
         overflow: hidden;
@@ -910,6 +2001,7 @@ export function generateAgencyInvoiceHtml(
         padding-top: 2px;
         align-self: flex-end;
       }
+      ${themeCss}
     </style>
   </head>
   <body>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Pencil, Plus, Printer, RotateCcw, Search, Trash2, X, ArrowRight } from "lucide-react";
+import { Pencil, Plus, Printer, RotateCcw, Search, Trash2, X, ArrowRight, FileEdit, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   salesReturnService,
@@ -24,8 +24,6 @@ import {
   SALES_RETURN_TYPE_LABELS,
 } from "@/lib/erp/constants";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Modal } from "@/components/admin/modal";
 import { ActionButton } from "@/components/admin/action-button";
 import { formatPrice, formatDate } from "@/utils/format";
 import { printSystematicDocument } from "@/utils/document-print";
@@ -51,6 +49,7 @@ const emptyForm = {
 
 interface SalesReturnGridRow {
   id: string;
+  existingItemId?: string;
   productId: string;
   productName: string;
   lotId?: string;
@@ -128,14 +127,21 @@ export default function SalesReturnsPage() {
     rect: { top: number; left: number; width: number };
   } | null>(null);
 
-  const [editReturn, setEditReturn] = useState<SalesReturn | null>(null);
-  const [editForm, setEditForm] = useState(emptyForm);
-  const [editItemId, setEditItemId] = useState("");
+  const [editingReturnId, setEditingReturnId] = useState<string | null>(null);
+  const [editingReturnNumber, setEditingReturnNumber] = useState<string | null>(null);
+  const [showEditLookupModal, setShowEditLookupModal] = useState(false);
+  const [editLookupDigits, setEditLookupDigits] = useState("");
+  const [editLookupMatches, setEditLookupMatches] = useState<SalesReturn[]>([]);
+  const [editLookupIndex, setEditLookupIndex] = useState(0);
+  const [editLookupError, setEditLookupError] = useState("");
+  const [loadingReturnToForm, setLoadingReturnToForm] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const formRef = useRef<HTMLDivElement>(null);
   const topSearchInputRef = useRef<HTMLInputElement>(null);
   const topSearchBoxRef = useRef<HTMLDivElement>(null);
   const rowInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const editLookupInputRef = useRef<HTMLInputElement>(null);
 
   const load = () => {
     salesReturnService.list().then(setReturns);
@@ -254,6 +260,164 @@ export default function SalesReturnsPage() {
     });
   };
 
+  const resetReturnForm = (closeAfter = true) => {
+    setEditingReturnId(null);
+    setEditingReturnNumber(null);
+    setForm({ ...emptyForm, returnDate: new Date().toISOString().slice(0, 10) });
+    setGridRows([newSalesReturnRow()]);
+    setTopSearch("");
+    setShowTopSuggest(false);
+    setRowSuggestState(null);
+    if (closeAfter) setShowForm(false);
+  };
+
+  const loadSalesReturnIntoForm = async (returnId: string) => {
+    setLoadingReturnToForm(true);
+    setEditLookupError("");
+    try {
+      const fullRet = await salesReturnService.getById(returnId);
+      if (!fullRet) {
+        setEditLookupError("Sales return not found.");
+        return;
+      }
+
+      const items = fullRet.sales_return_items ?? [];
+      const mappedRows: SalesReturnGridRow[] = items.map((item) => {
+        const qty = Number(item.quantity) || 1;
+        const rate = Number(item.rate) || 0;
+        return {
+          id: `sret-edit-${item.id}`,
+          existingItemId: item.id,
+          productId: item.product_id,
+          productName: item.product_name,
+          lotId: item.lot_id ?? undefined,
+          barcode: item.barcode ?? "",
+          quantity: qty,
+          rate,
+          lineTotal: Math.round(rate * qty * 100) / 100,
+          lastEdited: "rate",
+        };
+      });
+
+      setEditingReturnId(fullRet.id);
+      setEditingReturnNumber(fullRet.return_number);
+      setForm({
+        ...emptyForm,
+        sourceType: fullRet.order_id && !fullRet.pos_sale_id ? "order" : "pos",
+        posSaleId: fullRet.pos_sale_id ?? "",
+        orderId: fullRet.order_id ?? "",
+        customerId: fullRet.customer_id ?? "",
+        customerName: fullRet.customer_name ?? fullRet.customers?.name ?? "",
+        customerMobile: fullRet.customer_mobile ?? fullRet.customers?.mobile ?? "",
+        returnDate: fullRet.return_date
+          ? String(fullRet.return_date).slice(0, 10)
+          : new Date().toISOString().slice(0, 10),
+        reason: fullRet.reason,
+        returnType: fullRet.return_type,
+        reasonNotes: fullRet.reason_notes ?? "",
+        createRefund: fullRet.return_type === "refund",
+      });
+      setGridRows([...mappedRows, newSalesReturnRow()]);
+      setTopSearch("");
+      setShowTopSuggest(false);
+      setRowSuggestState(null);
+      setShowForm(true);
+      setShowEditLookupModal(false);
+
+      toast.success(`Loaded Sales Return #${fullRet.return_number} for editing in grid`);
+      setTimeout(() => {
+        formRef.current?.scrollIntoView({ behavior: "smooth" });
+        topSearchInputRef.current?.focus();
+      }, 100);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load sales return";
+      setEditLookupError(msg);
+      toast.error(msg);
+    } finally {
+      setLoadingReturnToForm(false);
+    }
+  };
+
+  const openEditLookup = () => {
+    setEditLookupDigits("");
+    setEditLookupMatches([]);
+    setEditLookupError("");
+    setEditLookupIndex(0);
+    setShowEditLookupModal(true);
+    setTimeout(() => {
+      editLookupInputRef.current?.focus();
+      editLookupInputRef.current?.select();
+    }, 40);
+  };
+
+  const handleFindReturnToEdit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = editLookupDigits.trim().toLowerCase();
+    if (!raw) {
+      setEditLookupError("Enter return number or last digits.");
+      return;
+    }
+    const cleanDigits = raw.replace(/\D/g, "");
+    const exact = returns.filter((r) => r.return_number.toLowerCase() === raw);
+    const matches =
+      exact.length > 0
+        ? exact
+        : returns.filter((r) => {
+            const rn = r.return_number.toLowerCase();
+            if (rn.endsWith(raw) || rn.includes(raw)) return true;
+            if (cleanDigits) {
+              const rDigits = rn.replace(/\D/g, "");
+              return rDigits.endsWith(cleanDigits) || rDigits.includes(cleanDigits);
+            }
+            return false;
+          });
+
+    if (matches.length === 0) {
+      setEditLookupMatches([]);
+      setEditLookupError(`No sales return found matching "${editLookupDigits.trim()}".`);
+      return;
+    }
+    if (matches.length === 1) {
+      await loadSalesReturnIntoForm(matches[0].id);
+      return;
+    }
+    setEditLookupError("");
+    setEditLookupIndex(0);
+    setEditLookupMatches(matches.slice(0, 15));
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (showEditLookupModal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowEditLookupModal(false);
+        } else if (editLookupMatches.length > 1) {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setEditLookupIndex((i) => Math.min(editLookupMatches.length - 1, i + 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setEditLookupIndex((i) => Math.max(0, i - 1));
+          } else if (e.key === "Enter" && document.activeElement !== editLookupInputRef.current) {
+            e.preventDefault();
+            const chosen = editLookupMatches[editLookupIndex];
+            if (chosen) void loadSalesReturnIntoForm(chosen.id);
+          }
+        }
+        return;
+      }
+
+      if (e.altKey && (e.key === "g" || e.key === "G")) {
+        e.preventDefault();
+        openEditLookup();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showEditLookupModal, editLookupMatches, editLookupIndex, returns]);
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const filled = gridRows.filter((r) => Boolean(r.productId));
@@ -281,31 +445,58 @@ export default function SalesReturnsPage() {
 
     setSaving(true);
     try {
-      await salesReturnService.create({
-        customerId: matchedCust?.id || form.customerId || undefined,
-        customerName: form.customerName.trim() || matchedCust?.name || undefined,
-        customerMobile: form.customerMobile.trim() || matchedCust?.mobile || undefined,
-        orderId: form.sourceType === "order" ? form.orderId.trim() || undefined : undefined,
-        posSaleId: form.sourceType === "pos" ? form.posSaleId || undefined : undefined,
-        returnDate: form.returnDate,
-        reason: form.reason,
-        returnType: form.returnType,
-        reasonNotes: form.reasonNotes.trim() || undefined,
-        createRefund: form.returnType === "refund",
-        refundMethod: form.refundMethod,
-        items: filled.map((r) => ({
-          productId: r.productId,
-          productName: r.productName,
-          lotId: r.lotId || undefined,
-          barcode: r.barcode || undefined,
-          quantity: r.quantity,
-          rate: r.rate,
-        })),
-      });
-      toast.success(`Sales return saved (${filled.length} items) — stock updated`);
-      setShowForm(false);
-      setForm(emptyForm);
-      setGridRows([newSalesReturnRow()]);
+      if (editingReturnId) {
+        await salesReturnService.replaceReturn({
+          returnId: editingReturnId,
+          customerId: matchedCust?.id || form.customerId || null,
+          customerName: form.customerName.trim() || matchedCust?.name || null,
+          customerMobile: form.customerMobile.trim() || matchedCust?.mobile || null,
+          orderId: form.sourceType === "order" ? form.orderId.trim() || null : null,
+          posSaleId: form.sourceType === "pos" ? form.posSaleId || null : null,
+          returnDate: form.returnDate,
+          reason: form.reason,
+          returnType: form.returnType,
+          reasonNotes: form.reasonNotes.trim() || null,
+          refundMethod: form.refundMethod,
+          items: filled.map((r) => ({
+            existingItemId: r.existingItemId,
+            productId: r.productId,
+            productName: r.productName,
+            lotId: r.lotId || null,
+            barcode: r.barcode || null,
+            quantity: r.quantity,
+            rate: r.rate,
+          })),
+        });
+        toast.success(
+          `Sales return #${editingReturnNumber} updated (${filled.length} items) — stock & ledger synced!`
+        );
+      } else {
+        await salesReturnService.create({
+          customerId: matchedCust?.id || form.customerId || undefined,
+          customerName: form.customerName.trim() || matchedCust?.name || undefined,
+          customerMobile: form.customerMobile.trim() || matchedCust?.mobile || undefined,
+          orderId: form.sourceType === "order" ? form.orderId.trim() || undefined : undefined,
+          posSaleId: form.sourceType === "pos" ? form.posSaleId || undefined : undefined,
+          returnDate: form.returnDate,
+          reason: form.reason,
+          returnType: form.returnType,
+          reasonNotes: form.reasonNotes.trim() || undefined,
+          createRefund: form.returnType === "refund",
+          refundMethod: form.refundMethod,
+          items: filled.map((r) => ({
+            productId: r.productId,
+            productName: r.productName,
+            lotId: r.lotId || undefined,
+            barcode: r.barcode || undefined,
+            quantity: r.quantity,
+            rate: r.rate,
+          })),
+        });
+        toast.success(`Sales return saved (${filled.length} items) — stock updated`);
+      }
+
+      resetReturnForm(true);
       load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed");
@@ -334,64 +525,7 @@ export default function SalesReturnsPage() {
   };
 
   const openEdit = (ret: SalesReturn) => {
-    const item = ret.sales_return_items?.[0];
-    if (!item) {
-      toast.error("No return items to edit");
-      return;
-    }
-    setEditReturn(ret);
-    setEditItemId(item.id);
-    setEditForm({
-      sourceType: ret.pos_sale_id ? "pos" : "order",
-      posSaleId: ret.pos_sale_id ?? "",
-      orderId: ret.order_id ?? "",
-      customerId: ret.customer_id ?? "",
-      customerName: ret.customer_name ?? "",
-      customerMobile: ret.customer_mobile ?? "",
-      returnDate: ret.return_date,
-      reason: ret.reason,
-      returnType: ret.return_type,
-      reasonNotes: ret.reason_notes ?? "",
-      productId: item.product_id,
-      productName: item.product_name,
-      quantity: item.quantity,
-      rate: Number(item.rate),
-      createRefund: ret.return_type === "refund",
-      refundMethod: "cash",
-    });
-  };
-
-  const handleEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editReturn || !editForm.productId || !editForm.quantity) {
-      toast.error("Select product and quantity");
-      return;
-    }
-    setSaving(true);
-    try {
-      await salesReturnService.update({
-        returnId: editReturn.id,
-        itemId: editItemId,
-        customerId: editForm.customerId || null,
-        customerName: editForm.customerName || null,
-        customerMobile: editForm.customerMobile || null,
-        returnDate: editForm.returnDate,
-        reason: editForm.reason,
-        returnType: editForm.returnType,
-        reasonNotes: editForm.reasonNotes || null,
-        productId: editForm.productId,
-        productName: editForm.productName,
-        quantity: editForm.quantity,
-        rate: editForm.rate,
-      });
-      toast.success("Sales return updated — stock adjusted");
-      setEditReturn(null);
-      load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update");
-    } finally {
-      setSaving(false);
-    }
+    void loadSalesReturnIntoForm(ret.id);
   };
 
   const printSalesReturn = (r: SalesReturn) => {
@@ -504,16 +638,23 @@ export default function SalesReturnsPage() {
             </Button>
           )}
           <Button
+            type="button"
+            variant="outline"
+            onClick={openEditLookup}
+            className="gap-1.5 font-bold"
+          >
+            <FileEdit className="h-4 w-4 text-amber-600" />
+            <span>Edit Return (Alt+G)</span>
+          </Button>
+          <Button
             onClick={() => {
-              setShowForm((prev) => {
-                const next = !prev;
-                if (next) {
-                  setGridRows([newSalesReturnRow()]);
-                  setTopSearch("");
-                  setTimeout(() => topSearchInputRef.current?.focus(), 60);
-                }
-                return next;
-              });
+              if (showForm && !editingReturnId) {
+                resetReturnForm(true);
+              } else {
+                resetReturnForm(false);
+                setShowForm(true);
+                setTimeout(() => topSearchInputRef.current?.focus(), 60);
+              }
             }}
           >
             <Plus className="mr-1 h-4 w-4" />
@@ -523,29 +664,53 @@ export default function SalesReturnsPage() {
       </div>
 
       {showForm && (
-        <div className="mb-6 flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-md">
+        <div
+          ref={formRef}
+          className="mb-6 flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-white shadow-md"
+        >
           <header className="flex flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-2 text-white">
             <div className="flex items-center gap-2.5">
               <RotateCcw className="h-4 w-4 text-amber-300 shrink-0" />
               <div>
-                <h2 className="text-sm sm:text-base font-bold tracking-wide">
-                  Sales Return / Credit Note Grid
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm sm:text-base font-bold tracking-wide">
+                    {editingReturnId
+                      ? `Edit Sales Return #${editingReturnNumber}`
+                      : "Sales Return / Credit Note Grid"}
+                  </h2>
+                  {editingReturnId && (
+                    <span className="rounded bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-950">
+                      EDITING IN TAB
+                    </span>
+                  )}
+                </div>
                 <p className="hidden sm:block text-[11px] text-slate-300">
                   Pick a bill item or search product by name/barcode → Qty ↵ → Rate ↵ → Save
                 </p>
               </div>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setShowForm(false)}
-              className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-rose-600 hover:border-rose-500 hover:text-white"
-            >
-              <X className="mr-1 h-3.5 w-3.5" />
-              Close
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openEditLookup}
+                className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-slate-700 hover:text-white"
+              >
+                <FileEdit className="mr-1 h-3.5 w-3.5 text-amber-300" />
+                Edit Return (Alt+G)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => resetReturnForm(true)}
+                className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-rose-600 hover:border-rose-500 hover:text-white"
+              >
+                <X className="mr-1 h-3.5 w-3.5" />
+                {editingReturnId ? "Cancel Edit" : "Close"}
+              </Button>
+            </div>
           </header>
 
           {/* Header Strip */}
@@ -1113,10 +1278,14 @@ export default function SalesReturnsPage() {
                 type="button"
                 onClick={() => void handleSubmit()}
                 disabled={saving || gridRows.filter((r) => r.productId).length === 0}
-                className="h-10 gap-1.5 font-bold cursor-pointer"
+                className={`h-10 gap-1.5 font-bold cursor-pointer ${
+                  editingReturnId ? "bg-amber-600 hover:bg-amber-700 text-white" : ""
+                }`}
               >
                 <span>
-                  Save Sales Return ({gridRows.filter((r) => r.productId).length} items)
+                  {editingReturnId
+                    ? `Update Sales Return (${gridRows.filter((r) => r.productId).length} items)`
+                    : `Save Sales Return (${gridRows.filter((r) => r.productId).length} items)`}
                 </span>
                 <ArrowRight className="h-4 w-4" />
               </Button>
@@ -1190,90 +1359,93 @@ export default function SalesReturnsPage() {
         </div>
       </div>
 
-      <Modal
-        open={!!editReturn}
-        onClose={() => setEditReturn(null)}
-        title={`Edit Return ${editReturn?.return_number ?? ""}`}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" type="button" onClick={() => setEditReturn(null)}>
-              Cancel
-            </Button>
-            <Button type="submit" form="edit-sales-return-form" disabled={saving}>
-              Save Changes
-            </Button>
+      {/* IN-TAB EDIT RETURN BY NUMBER MODAL (Alt+G) */}
+      {showEditLookupModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div className="flex items-center gap-2">
+                <FileEdit className="h-5 w-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Open Sales Return to Edit
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Enter return number or last digits (loads directly into grid)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditLookupModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleFindReturnToEdit} className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  ref={editLookupInputRef}
+                  type="text"
+                  value={editLookupDigits}
+                  onChange={(e) => {
+                    setEditLookupDigits(e.target.value);
+                    setEditLookupError("");
+                  }}
+                  placeholder="Return number or last digits..."
+                  className="h-10 w-full rounded-lg border border-slate-300 pl-9 pr-3 font-mono text-sm font-bold text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                  autoFocus
+                />
+              </div>
+              <Button type="submit" disabled={loadingReturnToForm}>
+                {loadingReturnToForm ? <Loader2 className="h-4 w-4 animate-spin" /> : "Find"}
+              </Button>
+            </form>
+
+            {editLookupError && (
+              <p className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700">
+                {editLookupError}
+              </p>
+            )}
+
+            {editLookupMatches.length > 1 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Matching Returns ({editLookupMatches.length}) — ↑/↓ &amp; Enter to edit
+                </p>
+                <div className="max-h-56 overflow-y-auto divide-y rounded-xl border border-slate-200">
+                  {editLookupMatches.map((m, idx) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={loadingReturnToForm}
+                      onClick={() => void loadSalesReturnIntoForm(m.id)}
+                      className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
+                        idx === editLookupIndex
+                          ? "bg-amber-50 ring-1 ring-inset ring-amber-400"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-slate-900">{m.return_number}</p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {formatDate(m.return_date)} · {m.customer_name ?? m.customers?.name ?? "Customer"}
+                        </p>
+                      </div>
+                      <span className="ml-3 font-bold text-slate-900">
+                        {formatPrice(m.total_amount)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        }
-      >
-        <form id="edit-sales-return-form" onSubmit={handleEdit} className="grid gap-3 sm:grid-cols-2">
-          <Input
-            placeholder="Customer name"
-            value={editForm.customerName}
-            onChange={(e) => setEditForm({ ...editForm, customerName: e.target.value })}
-          />
-          <Input
-            placeholder="Customer mobile"
-            value={editForm.customerMobile}
-            onChange={(e) => setEditForm({ ...editForm, customerMobile: e.target.value })}
-          />
-          <Input
-            type="date"
-            value={editForm.returnDate}
-            onChange={(e) => setEditForm({ ...editForm, returnDate: e.target.value })}
-          />
-          <select
-            className="rounded-lg border px-3 py-2"
-            value={editForm.reason}
-            onChange={(e) =>
-              setEditForm({ ...editForm, reason: e.target.value as typeof editForm.reason })
-            }
-          >
-            {SALES_RETURN_REASONS.map((r) => (
-              <option key={r} value={r}>
-                {SALES_RETURN_REASON_LABELS[r]}
-              </option>
-            ))}
-          </select>
-          <select
-            className="rounded-lg border px-3 py-2"
-            value={editForm.returnType}
-            onChange={(e) =>
-              setEditForm({ ...editForm, returnType: e.target.value as typeof editForm.returnType })
-            }
-          >
-            {SALES_RETURN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {SALES_RETURN_TYPE_LABELS[t]}
-              </option>
-            ))}
-          </select>
-          <Input
-            placeholder="Reason notes"
-            value={editForm.reasonNotes}
-            onChange={(e) => setEditForm({ ...editForm, reasonNotes: e.target.value })}
-            className="sm:col-span-2"
-          />
-          <Input
-            placeholder="Product name"
-            value={editForm.productName}
-            onChange={(e) => setEditForm({ ...editForm, productName: e.target.value })}
-            className="sm:col-span-2"
-          />
-          <Input
-            type="number"
-            min={1}
-            placeholder="Return qty"
-            value={editForm.quantity}
-            onChange={(e) => setEditForm({ ...editForm, quantity: Number(e.target.value) })}
-          />
-          <Input
-            type="number"
-            placeholder="Rate"
-            value={editForm.rate}
-            onChange={(e) => setEditForm({ ...editForm, rate: Number(e.target.value) })}
-          />
-        </form>
-      </Modal>
+        </div>
+      )}
     </div>
   );
 }

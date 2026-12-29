@@ -64,6 +64,7 @@ export const STOCK_PURCHASE_ALLOWED_ROUTES = [
   "/admin/purchases",
   "/admin/purchase-returns",
   "/admin/suppliers",
+  "/admin/supplier-payments",
   "/admin/products",
   "/admin/categories",
 ] as const;
@@ -80,6 +81,7 @@ export const ACCOUNTANT_ALLOWED_ROUTES = [
   "/admin/purchases",
   "/admin/purchase-returns",
   "/admin/suppliers",
+  "/admin/supplier-payments",
   "/admin/customers",
   "/admin/credit",
   "/admin/party-statements",

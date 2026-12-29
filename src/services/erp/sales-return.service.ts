@@ -350,6 +350,326 @@ export const salesReturnService = {
     return this.getById(params.returnId) as Promise<SalesReturn>;
   },
 
+  async replaceReturn(params: {
+    returnId: string;
+    customerId?: string | null;
+    customerName?: string | null;
+    customerMobile?: string | null;
+    orderId?: string | null;
+    posSaleId?: string | null;
+    returnDate: string;
+    reason: SalesReturnReason;
+    returnType: SalesReturnType;
+    reasonNotes?: string | null;
+    notes?: string | null;
+    refundMethod?: "cash" | "upi" | "bank_transfer" | "store_credit";
+    items: {
+      existingItemId?: string;
+      productId: string;
+      productName: string;
+      lotId?: string | null;
+      barcode?: string | null;
+      quantity: number;
+      rate: number;
+    }[];
+  }): Promise<SalesReturn> {
+    const supabase = requireClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    const existing = await this.getById(params.returnId);
+    if (!existing) throw new Error("Sales return not found");
+
+    const oldItems = existing.sales_return_items ?? [];
+    const oldMap = new Map(oldItems.map((it) => [it.id, it]));
+    const keptIds = new Set<string>();
+
+    const toUpdate: { oldItem: SalesReturnItem; next: (typeof params.items)[number] }[] = [];
+    const toInsert: (typeof params.items)[number][] = [];
+
+    for (const next of params.items) {
+      const matched =
+        next.existingItemId && oldMap.has(next.existingItemId)
+          ? oldMap.get(next.existingItemId)!
+          : null;
+      if (
+        matched &&
+        matched.product_id === next.productId &&
+        (matched.lot_id || "") === (next.lotId || "")
+      ) {
+        keptIds.add(matched.id);
+        toUpdate.push({ oldItem: matched, next });
+      } else {
+        toInsert.push(next);
+      }
+    }
+
+    // 1. Delete removed items & reverse their stock restoration
+    const removed = oldItems.filter((it) => !keptIds.has(it.id));
+    for (const rem of removed) {
+      const qty = Number(rem.quantity) || 0;
+      if (qty > 0) {
+        const { error: rpcErr } = await supabase.rpc("apply_stock_movement", {
+          p_product_id: rem.product_id,
+          p_quantity: -qty,
+          p_movement_type: "adjustment",
+          p_reference_type: "sales_return",
+          p_reference_id: params.returnId,
+          p_notes: `Sales return #${existing.return_number} edit — removed item reversed`,
+        });
+        if (rpcErr) {
+          const { data: prod } = await supabase
+            .from("products")
+            .select("stock")
+            .eq("id", rem.product_id)
+            .single();
+          if (prod) {
+            const before = Number((prod as { stock?: number }).stock ?? 0);
+            const after = Math.max(0, Math.round((before - qty) * 1000) / 1000);
+            await supabase.from("products").update({ stock: after }).eq("id", rem.product_id);
+          }
+        }
+        if (rem.lot_id) {
+          try {
+            await supabase.rpc("apply_lot_stock_movement", {
+              p_lot_id: rem.lot_id,
+              p_quantity: -qty,
+              p_movement_type: "adjustment",
+              p_reference_type: "sales_return",
+              p_reference_id: params.returnId,
+              p_notes: `Sales return #${existing.return_number} edit — removed lot reversed`,
+            });
+          } catch {}
+        }
+      }
+      const { error: delErr } = await supabase
+        .from("sales_return_items")
+        .delete()
+        .eq("id", rem.id);
+      if (delErr) throw delErr;
+    }
+
+    // 2. Update kept items in place & apply stock delta (+qtyDiff)
+    for (const { oldItem, next } of toUpdate) {
+      const oldQty = Number(oldItem.quantity) || 0;
+      const newQty = Number(next.quantity) || 0;
+      const qtyDiff = newQty - oldQty;
+
+      if (Math.abs(qtyDiff) > 0.0001) {
+        const { error: rpcErr } = await supabase.rpc("apply_stock_movement", {
+          p_product_id: next.productId,
+          p_quantity: qtyDiff,
+          p_movement_type: "adjustment",
+          p_reference_type: "sales_return",
+          p_reference_id: params.returnId,
+          p_notes: `Sales return #${existing.return_number} edit qty ${oldQty} -> ${newQty}`,
+        });
+        if (rpcErr) {
+          const { data: prod } = await supabase
+            .from("products")
+            .select("stock")
+            .eq("id", next.productId)
+            .single();
+          if (prod) {
+            const before = Number((prod as { stock?: number }).stock ?? 0);
+            const after = Math.max(0, Math.round((before + qtyDiff) * 1000) / 1000);
+            await supabase.from("products").update({ stock: after }).eq("id", next.productId);
+          }
+        }
+        if (oldItem.lot_id) {
+          try {
+            await supabase.rpc("apply_lot_stock_movement", {
+              p_lot_id: oldItem.lot_id,
+              p_quantity: qtyDiff,
+              p_movement_type: "adjustment",
+              p_reference_type: "sales_return",
+              p_reference_id: params.returnId,
+              p_notes: `Sales return #${existing.return_number} edit lot qty ${oldQty} -> ${newQty}`,
+            });
+          } catch {}
+        }
+      }
+
+      const { error: updErr } = await supabase
+        .from("sales_return_items")
+        .update({
+          product_name: next.productName,
+          barcode: next.barcode ?? null,
+          quantity: newQty,
+          rate: next.rate,
+          total_amount: Math.round(next.rate * newQty * 100) / 100,
+        })
+        .eq("id", oldItem.id);
+      if (updErr) throw updErr;
+    }
+
+    // 3. Insert newly added return items & ensure stock sync
+    if (toInsert.length > 0) {
+      const { count: beforeMovementCount } = await supabase
+        .from("stock_movements")
+        .select("id", { count: "exact", head: true })
+        .eq("reference_type", "sales_return")
+        .eq("reference_id", params.returnId);
+
+      const itemRows: Omit<SalesReturnItem, "id">[] = toInsert.map((i) => ({
+        sales_return_id: params.returnId,
+        product_id: i.productId,
+        lot_id: i.lotId ?? null,
+        product_name: i.productName,
+        barcode: i.barcode ?? null,
+        quantity: i.quantity,
+        rate: i.rate,
+        total_amount: Math.round(i.rate * i.quantity * 100) / 100,
+      }));
+
+      const { error: insErr } = await supabase
+        .from("sales_return_items")
+        .insert(itemRows);
+      if (insErr) throw insErr;
+
+      const { count: afterMovementCount } = await supabase
+        .from("stock_movements")
+        .select("id", { count: "exact", head: true })
+        .eq("reference_type", "sales_return")
+        .eq("reference_id", params.returnId);
+
+      // If insert trigger didn't add movements for the new rows, apply directly
+      if ((afterMovementCount ?? 0) <= (beforeMovementCount ?? 0)) {
+        for (const item of toInsert) {
+          const { error: rpcErr } = await supabase.rpc("apply_stock_movement", {
+            p_product_id: item.productId,
+            p_quantity: item.quantity,
+            p_movement_type: "sales_return",
+            p_reference_type: "sales_return",
+            p_reference_id: params.returnId,
+            p_notes: `Sales return #${existing.return_number} edit — stock restored`,
+          });
+          if (rpcErr) {
+            const { data: prod } = await supabase
+              .from("products")
+              .select("stock")
+              .eq("id", item.productId)
+              .single();
+            if (prod) {
+              const before = Number((prod as { stock?: number }).stock ?? 0);
+              const after = Math.round((before + Number(item.quantity)) * 1000) / 1000;
+              await supabase.from("products").update({ stock: after }).eq("id", item.productId);
+            }
+          }
+          if (item.lotId) {
+            try {
+              await supabase.rpc("apply_lot_stock_movement", {
+                p_lot_id: item.lotId,
+                p_quantity: item.quantity,
+                p_movement_type: "sales_return",
+                p_reference_type: "sales_return",
+                p_reference_id: params.returnId,
+                p_notes: `Sales return #${existing.return_number} edit — lot restored`,
+              });
+            } catch {}
+          }
+        }
+      }
+    }
+
+    const totalAmount = Math.round(
+      params.items.reduce((s, i) => s + i.rate * i.quantity, 0) * 100
+    ) / 100;
+
+    // 4. Update sales_returns header
+    const { error: headErr } = await supabase
+      .from("sales_returns")
+      .update({
+        customer_id: params.customerId ?? null,
+        customer_name: params.customerName ?? null,
+        customer_mobile: params.customerMobile ?? null,
+        order_id: params.orderId ?? null,
+        pos_sale_id: params.posSaleId ?? null,
+        return_date: params.returnDate,
+        reason: params.reason,
+        return_type: params.returnType,
+        reason_notes: params.reasonNotes ?? null,
+        notes: params.notes ?? null,
+        total_amount: totalAmount,
+      })
+      .eq("id", params.returnId);
+    if (headErr) throw headErr;
+
+    // 5. Keep linked refunds in sync
+    try {
+      if (params.returnType === "refund") {
+        const { data: existingRefund } = await supabase
+          .from("refunds")
+          .select("id")
+          .eq("sales_return_id", params.returnId)
+          .maybeSingle();
+        if (existingRefund) {
+          await supabase
+            .from("refunds")
+            .update({
+              amount: totalAmount,
+              customer_id: params.customerId ?? null,
+              customer_name: params.customerName ?? null,
+            })
+            .eq("id", existingRefund.id);
+        } else {
+          await supabase.from("refunds").insert({
+            sales_return_id: params.returnId,
+            order_id: params.orderId ?? null,
+            pos_sale_id: params.posSaleId ?? null,
+            customer_id: params.customerId ?? null,
+            customer_name: params.customerName ?? null,
+            amount: totalAmount,
+            refund_method: params.refundMethod ?? "cash",
+            status: "pending",
+            created_by: user?.id ?? null,
+          });
+        }
+      } else {
+        await supabase.from("refunds").delete().eq("sales_return_id", params.returnId);
+      }
+    } catch {}
+
+    // 6. Keep customer_credit & party statement balance in sync
+    try {
+      await supabase
+        .from("customer_credit")
+        .delete()
+        .eq("reference_type", "sales_return")
+        .eq("reference_id", params.returnId);
+
+      const newCustomerId = params.customerId ?? null;
+      if (newCustomerId && totalAmount > 0) {
+        await supabase.from("customer_credit").insert({
+          customer_id: newCustomerId,
+          amount: totalAmount,
+          transaction_type: "payment",
+          reference_type: "sales_return",
+          reference_id: params.returnId,
+          description: `Sales Return #${existing.return_number}`,
+          notes:
+            params.reasonNotes ||
+            params.notes ||
+            `Returned ${params.items.length} item(s)`,
+          entry_date: params.returnDate || new Date().toISOString().slice(0, 10),
+        });
+      }
+
+      const { creditService } = await import("./credit.service");
+      if (existing.customer_id && existing.customer_id !== newCustomerId) {
+        await creditService.syncCustomerBalance(existing.customer_id);
+      }
+      if (newCustomerId) {
+        await creditService.syncCustomerBalance(newCustomerId);
+      }
+    } catch (creditErr) {
+      console.warn("Could not sync customer_credit on sales return update:", creditErr);
+    }
+
+    return this.getById(params.returnId) as Promise<SalesReturn>;
+  },
+
   async getByCustomer(customerId: string): Promise<SalesReturn[]> {
     const supabase = requireClient();
     const { data, error } = await supabase

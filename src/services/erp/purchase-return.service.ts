@@ -214,6 +214,170 @@ export const purchaseReturnService = {
     return this.getById(params.returnId) as Promise<PurchaseReturn>;
   },
 
+  async replaceReturn(params: {
+    returnId: string;
+    supplierId: string;
+    purchaseBillId?: string | null;
+    returnDate: string;
+    reason: PurchaseReturnReason;
+    reasonNotes?: string | null;
+    notes?: string | null;
+    items: {
+      existingItemId?: string;
+      productId: string;
+      productName: string;
+      lotId?: string | null;
+      purchaseItemId?: string | null;
+      barcode?: string | null;
+      lotNumber?: string | null;
+      batchNumber?: string | null;
+      quantity: number;
+      purchaseRate: number;
+    }[];
+  }): Promise<PurchaseReturn> {
+    const supabase = requireClient();
+    const existing = await this.getById(params.returnId);
+    if (!existing) throw new Error("Purchase return not found");
+
+    const oldItems = existing.purchase_return_items ?? [];
+    const oldMap = new Map(oldItems.map((it) => [it.id, it]));
+    const keptIds = new Set<string>();
+
+    const toUpdate: { oldItem: PurchaseReturnItem; next: (typeof params.items)[number] }[] = [];
+    const toInsert: (typeof params.items)[number][] = [];
+
+    for (const next of params.items) {
+      const matched =
+        next.existingItemId && oldMap.has(next.existingItemId)
+          ? oldMap.get(next.existingItemId)!
+          : null;
+      if (
+        matched &&
+        matched.product_id === next.productId &&
+        (matched.lot_id || "") === (next.lotId || "")
+      ) {
+        keptIds.add(matched.id);
+        toUpdate.push({ oldItem: matched, next });
+      } else {
+        toInsert.push(next);
+      }
+    }
+
+    // 1. Delete removed items & restore their stock (no DB delete trigger on purchase_return_items)
+    const removed = oldItems.filter((it) => !keptIds.has(it.id));
+    for (const rem of removed) {
+      const remQty = Number(rem.quantity) || 0;
+      if (remQty > 0) {
+        await supabase.rpc("apply_stock_movement", {
+          p_product_id: rem.product_id,
+          p_quantity: remQty,
+          p_movement_type: "adjustment",
+          p_reference_type: "purchase_return",
+          p_reference_id: params.returnId,
+          p_notes: `Purchase return #${existing.return_number} edit — removed item restored`,
+        });
+        if (rem.lot_id) {
+          await supabase.rpc("apply_lot_stock_movement", {
+            p_lot_id: rem.lot_id,
+            p_quantity: remQty,
+            p_movement_type: "adjustment",
+            p_reference_type: "purchase_return",
+            p_reference_id: params.returnId,
+            p_notes: `Purchase return #${existing.return_number} edit — removed lot restored`,
+          });
+        }
+      }
+      const { error: delErr } = await supabase
+        .from("purchase_return_items")
+        .delete()
+        .eq("id", rem.id);
+      if (delErr) throw delErr;
+    }
+
+    // 2. Update kept items in-place & adjust stock delta (-qtyDiff)
+    for (const { oldItem, next } of toUpdate) {
+      const oldQty = Number(oldItem.quantity) || 0;
+      const newQty = Number(next.quantity) || 0;
+      const qtyDiff = newQty - oldQty;
+
+      if (Math.abs(qtyDiff) > 0.0001) {
+        await supabase.rpc("apply_stock_movement", {
+          p_product_id: next.productId,
+          p_quantity: -qtyDiff,
+          p_movement_type: "adjustment",
+          p_reference_type: "purchase_return",
+          p_reference_id: params.returnId,
+          p_notes: `Purchase return #${existing.return_number} edit qty ${oldQty} -> ${newQty}`,
+        });
+        if (oldItem.lot_id) {
+          await supabase.rpc("apply_lot_stock_movement", {
+            p_lot_id: oldItem.lot_id,
+            p_quantity: -qtyDiff,
+            p_movement_type: "adjustment",
+            p_reference_type: "purchase_return",
+            p_reference_id: params.returnId,
+            p_notes: `Purchase return #${existing.return_number} edit lot qty ${oldQty} -> ${newQty}`,
+          });
+        }
+      }
+
+      const { error: updErr } = await supabase
+        .from("purchase_return_items")
+        .update({
+          product_name: next.productName,
+          barcode: next.barcode ?? null,
+          lot_number: next.lotNumber ?? null,
+          batch_number: next.batchNumber ?? null,
+          quantity: newQty,
+          purchase_rate: next.purchaseRate,
+          total_amount: Math.round(next.purchaseRate * newQty * 100) / 100,
+        })
+        .eq("id", oldItem.id);
+      if (updErr) throw updErr;
+    }
+
+    // 3. Insert newly added return items (DB trigger trg_purchase_return_stock deducts stock & lot)
+    if (toInsert.length > 0) {
+      const insertRows: Omit<PurchaseReturnItem, "id">[] = toInsert.map((i) => ({
+        purchase_return_id: params.returnId,
+        product_id: i.productId,
+        lot_id: i.lotId ?? null,
+        purchase_item_id: i.purchaseItemId ?? null,
+        product_name: i.productName,
+        barcode: i.barcode ?? null,
+        lot_number: i.lotNumber ?? null,
+        batch_number: i.batchNumber ?? null,
+        quantity: i.quantity,
+        purchase_rate: i.purchaseRate,
+        total_amount: Math.round(i.purchaseRate * i.quantity * 100) / 100,
+      }));
+      const { error: insErr } = await supabase
+        .from("purchase_return_items")
+        .insert(insertRows);
+      if (insErr) throw insErr;
+    }
+
+    const totalAmount = Math.round(
+      params.items.reduce((s, i) => s + i.purchaseRate * i.quantity, 0) * 100
+    ) / 100;
+
+    const { error: headErr } = await supabase
+      .from("purchase_returns")
+      .update({
+        supplier_id: params.supplierId,
+        purchase_bill_id: params.purchaseBillId ?? null,
+        return_date: params.returnDate,
+        reason: params.reason,
+        reason_notes: params.reasonNotes ?? null,
+        notes: params.notes ?? null,
+        total_amount: totalAmount,
+      })
+      .eq("id", params.returnId);
+    if (headErr) throw headErr;
+
+    return this.getById(params.returnId) as Promise<PurchaseReturn>;
+  },
+
   async getBySupplier(supplierId: string): Promise<PurchaseReturn[]> {
     const supabase = requireClient();
     const { data, error } = await supabase

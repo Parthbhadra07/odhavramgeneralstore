@@ -120,6 +120,7 @@ const navGroups: {
         { href: "/admin/purchases", label: "Purchases", icon: Truck, shortcut: "Alt+3" },
         { href: "/admin/purchase-returns", label: "Purchase Returns", icon: Undo2, shortcut: "Alt+J" },
         { href: "/admin/suppliers", label: "Suppliers", icon: Building2 },
+        { href: "/admin/supplier-payments", label: "Supplier Payments", icon: Banknote },
       ],
     },
     {
