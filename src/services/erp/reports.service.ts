@@ -3,6 +3,7 @@ import { inventoryService } from "./inventory.service";
 import { posService } from "./pos.service";
 import { expenseService } from "./expense.service";
 import { orderService } from "@/services/order.service";
+import { extractSalesReturnMeta } from "@/utils/sales-return-meta";
 import type { ProfitReport } from "@/types/erp";
 
 function toLocalDateStr(isoOrDate: string): string {
@@ -77,14 +78,20 @@ export const erpReportsService = {
 
     let deliveryCharges = 0;
     let onlineCogs = 0;
+    type OrderItemRow = {
+      price?: number | string | null;
+      quantity?: number | string | null;
+      products?: { purchase_price?: number; price?: number } | null;
+    };
     for (const r of orderRows) {
       const tot = Number(r.total_amount || 0);
+      const orderItems = (r as { order_items?: OrderItemRow[] }).order_items;
       let del = r.delivery_charge != null && !Number.isNaN(Number(r.delivery_charge))
         ? Number(r.delivery_charge)
         : null;
-      if (del == null && Array.isArray((r as any).order_items) && (r as any).order_items.length > 0) {
-        const sub = (r as any).order_items.reduce(
-          (s: number, i: any) => s + Number(i.price || 0) * Number(i.quantity || 1),
+      if (del == null && Array.isArray(orderItems) && orderItems.length > 0) {
+        const sub = orderItems.reduce(
+          (s: number, i: OrderItemRow) => s + Number(i.price || 0) * Number(i.quantity || 1),
           0
         );
         del = Math.max(0, tot - sub);
@@ -92,9 +99,9 @@ export const erpReportsService = {
       deliveryCharges += (del ?? 0);
 
       // Cost of goods sold for online orders in this order
-      if (Array.isArray((r as any).order_items)) {
-        for (const item of (r as any).order_items) {
-          const prod = item.products as { purchase_price?: number; price?: number } | null;
+      if (Array.isArray(orderItems)) {
+        for (const item of orderItems) {
+          const prod = item.products ?? null;
           const pp = Number(prod?.purchase_price ?? 0);
           const unitCost = pp > 0 ? pp : Number(item.price ?? prod?.price ?? 0) * 0.85;
           onlineCogs += Number(item.quantity || 1) * unitCost;
@@ -147,7 +154,7 @@ export const erpReportsService = {
         .lte("return_date", toDateStr),
       supabase
         .from("sales_returns")
-        .select("total_amount")
+        .select("id, total_amount, return_type, reason, notes")
         .gte("return_date", fromDateStr)
         .lte("return_date", toDateStr),
       supabase
@@ -164,7 +171,7 @@ export const erpReportsService = {
         .neq("orders.order_status", "cancelled"),
       supabase
         .from("sales_return_items")
-        .select("quantity, rate, product_id, sales_returns!inner(return_date), products(purchase_price, price)")
+        .select("quantity, rate, product_id, sales_returns!inner(id, return_date, return_type, reason, notes), products(purchase_price, price)")
         .gte("sales_returns.return_date", fromDateStr)
         .lte("sales_returns.return_date", toDateStr),
       supabase
@@ -179,10 +186,39 @@ export const erpReportsService = {
       (s, r) => s + Number(r.total_amount),
       0
     );
-    const salesReturns = (salesReturnRes.data ?? []).reduce(
-      (s, r) => s + Number(r.total_amount),
-      0
-    );
+    // Replacements keep the sale alive (customer exchanged goods, no net revenue lost)
+    const salesReturnRows = salesReturnRes.data ?? [];
+    const salesReturns = salesReturnRows
+      .filter((r) => (r as { return_type?: string }).return_type !== "replacement")
+      .reduce((s, r) => s + Number(r.total_amount || 0), 0);
+
+    // Fetch purchase cost lookup for any replacement items given out
+    const replacementReturnIds: { items: ReturnType<typeof extractSalesReturnMeta>["meta"]["replacementItems"] }[] = [];
+    const repProdIds = new Set<string>();
+    for (const sr of salesReturnRows) {
+      if ((sr as { return_type?: string }).return_type === "replacement") {
+        const parsed = extractSalesReturnMeta(
+          (sr as { notes?: string | null }).notes,
+          (sr as { reason?: string }).reason
+        );
+        if (parsed.meta.replacementItems.length > 0) {
+          replacementReturnIds.push({ items: parsed.meta.replacementItems });
+          for (const it of parsed.meta.replacementItems) repProdIds.add(it.productId);
+        }
+      }
+    }
+    const repCostByProdId = new Map<string, number>();
+    if (repProdIds.size > 0) {
+      const { data: repProds } = await supabase
+        .from("products")
+        .select("id, purchase_price, price")
+        .in("id", Array.from(repProdIds));
+      for (const p of repProds ?? []) {
+        const pp = Number((p as { purchase_price?: number }).purchase_price ?? 0);
+        const sell = Number((p as { price?: number }).price ?? 0);
+        repCostByProdId.set((p as { id: string }).id, pp > 0 ? pp : sell * 0.85);
+      }
+    }
     const totalPurchases = (purchaseBillsRes.data ?? []).reduce(
       (s, r) => s + Number(r.total_amount),
       0
@@ -222,17 +258,34 @@ export const erpReportsService = {
       onlineCogs = sales.onlineCogs ?? 0;
     }
 
-    // Recover COGS of returned goods restored back into inventory
+    // Recover COGS of sellable returned goods restored back into inventory
+    // (Damaged/expired returned goods are NOT recovered into sellable stock cost)
     let returnedCogs = 0;
     for (const item of salesReturnItemsRes.data ?? []) {
+      const sr = item.sales_returns as { reason?: string; notes?: string | null } | null;
+      const { meta } = extractSalesReturnMeta(sr?.notes, sr?.reason);
+      if (!meta.restockReturned) continue;
+
       const prod = item.products as { purchase_price?: number; price?: number } | null;
       const pp = Number(prod?.purchase_price ?? 0);
       const unitCost = pp > 0 ? pp : Number(item.rate ?? prod?.price ?? 0) * 0.85;
       returnedCogs += Number(item.quantity || 1) * unitCost;
     }
 
-    // Combined Cost of Goods Sold (net of returned stock cost)
-    const cogs = Math.max(0, Math.round((posCogs + onlineCogs - returnedCogs) * 100) / 100);
+    // Add COGS of replacement items handed out to customers
+    let replacementCogs = 0;
+    for (const entry of replacementReturnIds) {
+      for (const rep of entry.items) {
+        const cost = repCostByProdId.get(rep.productId) ?? rep.rate * 0.85;
+        replacementCogs += Number(rep.quantity || 1) * cost;
+      }
+    }
+
+    // Combined Cost of Goods Sold (net of sellable returned stock + replacement stock issued)
+    const cogs = Math.max(
+      0,
+      Math.round((posCogs + onlineCogs - returnedCogs + replacementCogs) * 100) / 100
+    );
 
     // Standard Double-Entry Accounting Equations
     // 1. Trading Account (Goods Sold):

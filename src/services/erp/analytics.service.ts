@@ -39,7 +39,6 @@ export const analyticsService = {
       inventoryValue,
       todayPl,
       monthPl,
-      posSalesToday,
       creditStats,
       todayRefundsRes,
     ] = await Promise.all([
@@ -49,7 +48,6 @@ export const analyticsService = {
       inventoryService.getInventoryValue(),
       erpReportsService.profitLoss(todayIso, todayEnd),
       erpReportsService.profitLoss(monthStart, monthEnd),
-      posService.list({ dateFrom: todayIso }),
       creditService.getDashboardStats().catch(() => null),
       supabase
         .from("refunds")
@@ -67,12 +65,8 @@ export const analyticsService = {
       .filter((r) => r.refund_method === "upi" || r.refund_method === "bank_transfer")
       .reduce((s, r) => s + Number(r.amount || 0), 0);
 
-    const posCashSales = posSalesToday
-      .filter((s) => s.sale_status === "completed" && s.payment_method === "cash")
-      .reduce((sum, s) => sum + Number(s.total_amount), 0);
-    const posUpiSales = posSalesToday
-      .filter((s) => s.sale_status === "completed" && s.payment_method === "upi")
-      .reduce((sum, s) => sum + Number(s.total_amount), 0);
+    const posCashSales = posToday.cash;
+    const posUpiSales = posToday.upi;
 
     const creditCashCollection = creditStats?.todaysCashCollection ?? 0;
     const creditUpiCollection = creditStats?.todaysUpiCollection ?? 0;

@@ -192,6 +192,13 @@ export default function AgencyBillingPage() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  const loadRecentSales = async () => {
+    try {
+      const res = await posService.searchBills({ limit: 10 });
+      setRecentAgencySales(res);
+    } catch {}
+  };
+
   useEffect(() => {
     settingsService.get().then(setSettings).catch(() => {});
     loadRecentSales();
@@ -371,13 +378,6 @@ export default function AgencyBillingPage() {
     } finally {
       setEditBillSearching(false);
     }
-  };
-
-  const loadRecentSales = async () => {
-    try {
-      const res = await posService.searchBills({ limit: 10 });
-      setRecentAgencySales(res);
-    } catch {}
   };
 
   // Live product search

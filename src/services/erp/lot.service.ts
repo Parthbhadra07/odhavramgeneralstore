@@ -40,7 +40,7 @@ export const lotService = {
     nearExpiryDays?: number;
   }): Promise<ProductLot[]> {
     const supabase = requireClient();
-    let q = supabase
+    const q = supabase
       .from("product_lots")
       .select(lotSelect)
       .eq("is_active", true)

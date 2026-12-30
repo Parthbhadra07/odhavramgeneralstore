@@ -30,7 +30,7 @@ export interface ParsedProductRow {
 /** Parse raw CSV text into a 2D array of string cells */
 export function parseCSV(text: string): string[][] {
   // Strip UTF-8 BOM if present
-  let clean = text.replace(/^\uFEFF/, "");
+  const clean = text.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let currentRow: string[] = [];
   let currentCell = "";
@@ -307,7 +307,27 @@ export function getSampleKiranaProductsCSV(): string {
 }
 
 /** Export an array of Product items to CSV format */
-export function exportProductsToCSV(products: Array<Record<string, any>>): string {
+export function exportProductsToCSV(
+  products: Array<{
+    barcode?: string | null;
+    name?: string | null;
+    categories?: { name?: string | null } | null;
+    category_name?: string | null;
+    brand?: string | null;
+    unit?: string | null;
+    selling_price?: number | string | null;
+    price?: number | string | null;
+    purchase_price?: number | string | null;
+    mrp?: number | string | null;
+    stock?: number | string | null;
+    is_loose?: boolean | null;
+    gst_percentage?: number | string | null;
+    image_url?: string | null;
+    reorder_level?: number | string | null;
+    pieces_per_packet?: number | string | null;
+    packets_per_box?: number | string | null;
+  }>
+): string {
   const headers = [
     "Barcode",
     "Product Name",
@@ -326,7 +346,7 @@ export function exportProductsToCSV(products: Array<Record<string, any>>): strin
     "Packets Per Box",
   ];
 
-  const escapeCell = (val: any): string => {
+  const escapeCell = (val: unknown): string => {
     if (val === null || val === undefined) return "";
     const str = String(val);
     if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {

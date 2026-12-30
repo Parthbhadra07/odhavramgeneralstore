@@ -5,6 +5,7 @@ import type {
   Customer,
   CustomerCredit,
   PosSale,
+  SalesReturn,
 } from "@/types/erp";
 import { format } from "date-fns";
 
@@ -57,7 +58,6 @@ export const creditService = {
     dueDate?: string;
     notes?: string;
   }) {
-    const supabase = requireClient();
     const refId = crypto.randomUUID();
     await this.addCredit(
       params.customerId,
@@ -124,7 +124,7 @@ export const creditService = {
     const supabase = requireClient();
     await supabase.from("customer_credit").insert({
       customer_id: customerId,
-      amount,
+      amount: -Math.abs(amount),
       transaction_type: "adjust",
       reference_type: referenceType,
       reference_id: referenceId,
@@ -232,7 +232,8 @@ export const creditService = {
     const { error } = await supabase.from("customer_credit").insert(row);
     if (error) {
       if (params.date && String(error.message).includes("entry_date")) {
-        const { entry_date: _ignored, ...withoutDate } = row;
+        const withoutDate = { ...row };
+        delete withoutDate.entry_date;
         const retry = await supabase.from("customer_credit").insert(withoutDate);
         if (retry.error) throw retry.error;
       } else {
@@ -357,7 +358,11 @@ export const creditService = {
 
       if (returns && returns.length > 0) {
         for (const sr of returns) {
-          if (!existingSrIds.has(sr.id) && Number(sr.total_amount) > 0) {
+          if (
+            sr.return_type === "store_credit" &&
+            !existingSrIds.has(sr.id) &&
+            Number(sr.total_amount) > 0
+          ) {
             rows.push({
               id: `sr-${sr.id}`,
               customer_id: customerId,
@@ -644,7 +649,10 @@ export const creditService = {
     return (data ?? []) as PosSale[];
   },
 
-  async getDetailedPartyReturns(customerId: string, customerMobile?: string | null) {
+  async getDetailedPartyReturns(
+    customerId: string,
+    customerMobile?: string | null
+  ): Promise<SalesReturn[]> {
     const supabase = requireClient();
     try {
       const q = supabase
@@ -660,7 +668,7 @@ export const creditService = {
         console.warn("[creditService] getDetailedPartyReturns error:", error);
         return [];
       }
-      return (data ?? []) as any[];
+      return (data ?? []) as SalesReturn[];
     } catch (err) {
       console.warn("Could not fetch detailed party returns:", err);
       return [];

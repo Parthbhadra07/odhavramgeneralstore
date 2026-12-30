@@ -1,4 +1,5 @@
 import { requireClient } from "@/lib/supabase/client";
+import { aggregatePosByPaymentMethod } from "@/utils/pos-payment-totals";
 import type { CashClosing } from "@/types/erp";
 
 function localDateBounds(date: string): { dayStart: string; dayEnd: string; localDateStr: string } {
@@ -36,7 +37,7 @@ export const cashClosingService = {
     ] = await Promise.all([
       supabase
         .from("pos_sales")
-        .select("total_amount, payment_method, sale_status")
+        .select("total_amount, payment_method, sale_status, pos_payment_splits(payment_method, amount)")
         .eq("sale_status", "completed")
         .gte("created_at", dayStart)
         .lte("created_at", dayEnd),
@@ -69,19 +70,21 @@ export const cashClosingService = {
         .eq("payment_method", "cash"),
     ]);
 
-    const posRows = posRes.data ?? [];
-    const posCash = posRows
-      .filter((s) => s.payment_method === "cash")
-      .reduce((s, x) => s + Number(x.total_amount || 0), 0);
-    const posUpi = posRows
-      .filter((s) => s.payment_method === "upi")
-      .reduce((s, x) => s + Number(x.total_amount || 0), 0);
-    const posCard = posRows
-      .filter((s) => s.payment_method === "card")
-      .reduce((s, x) => s + Number(x.total_amount || 0), 0);
-    const posCredit = posRows
-      .filter((s) => s.payment_method === "credit")
-      .reduce((s, x) => s + Number(x.total_amount || 0), 0);
+    let posRows = posRes.data ?? [];
+    if (posRes.error) {
+      const fb = await supabase
+        .from("pos_sales")
+        .select("total_amount, payment_method, sale_status")
+        .eq("sale_status", "completed")
+        .gte("created_at", dayStart)
+        .lte("created_at", dayEnd);
+      posRows = (fb.data ?? []).map((r) => ({ ...r, pos_payment_splits: [] }));
+    }
+    const posBreakdown = aggregatePosByPaymentMethod(posRows);
+    const posCash = posBreakdown.cash;
+    const posUpi = posBreakdown.upi;
+    const posCard = posBreakdown.card;
+    const posCredit = posBreakdown.credit;
 
     // Filter customer Khata collections occurring on localDateStr (via entry_date or local created_at)
     const dayCreditPayments = (creditPayRes.data ?? []).filter((c) => {

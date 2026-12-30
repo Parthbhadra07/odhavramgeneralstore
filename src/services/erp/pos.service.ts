@@ -1,5 +1,4 @@
 import { requireClient } from "@/lib/supabase/client";
-import { LOYALTY_POINTS_PER_100 } from "@/lib/erp/constants";
 import type {
   PosCartLine,
   PosSale,
@@ -8,7 +7,6 @@ import type {
   PosSalesHistoryStats,
   PosSaleStatus,
   UpdateSaleParams,
-  UpdateSaleItemInput,
 } from "@/types/erp";
 import type { PosPaymentMethod } from "@/lib/erp/constants";
 import { lineItemInclusiveGst } from "@/utils/gst";
@@ -21,6 +19,7 @@ import { settingsService } from "./settings.service";
 import { syncManager } from "@/lib/offline/sync-manager";
 import { idbDeleteOfflineSale, idbClearAllOfflineSales } from "@/lib/offline/indexed-db";
 import { getActiveFinancialYearCode } from "@/utils/financial-year";
+import { aggregatePosByPaymentMethod } from "@/utils/pos-payment-totals";
 
 function clientBillNumber(fyCode?: string): string {
   const code = fyCode || getActiveFinancialYearCode();
@@ -240,7 +239,7 @@ export const posService = {
         data: { user },
       } = await supabase.auth.getUser();
 
-      const salePayload: any = {
+      const salePayload: Record<string, unknown> = {
         bill_number: billNumber,
         customer_id: customerId ?? null,
         customer_name: customer?.name ?? params.customerName ?? null,
@@ -271,8 +270,8 @@ export const posService = {
       if (
         saleErr &&
         (saleErr.message?.includes("round_off") ||
-          (saleErr as any).code === "PGRST204" ||
-          (saleErr as any).code === "42703")
+          (saleErr as { code?: string }).code === "PGRST204" ||
+          (saleErr as { code?: string }).code === "42703")
       ) {
         delete salePayload.round_off;
         const retry = await supabase.from("pos_sales").insert(salePayload).select("*").single();
@@ -668,7 +667,7 @@ export const posService = {
     }
 
     // 6. Update pos_sales table
-    const saleUpdatePayload: any = {
+    const saleUpdatePayload: Record<string, unknown> = {
       subtotal: Math.round(subtotal * 100) / 100,
       cgst: Math.round(cgst * 100) / 100,
       sgst: Math.round(sgst * 100) / 100,
@@ -692,8 +691,8 @@ export const posService = {
     if (
       updateErr &&
       (updateErr.message?.includes("round_off") ||
-        (updateErr as any).code === "PGRST204" ||
-        (updateErr as any).code === "42703")
+        (updateErr as { code?: string }).code === "PGRST204" ||
+        (updateErr as { code?: string }).code === "42703")
     ) {
       delete saleUpdatePayload.round_off;
       const retry = await supabase.from("pos_sales").update(saleUpdatePayload).eq("id", saleId);
@@ -925,28 +924,52 @@ export const posService = {
 
   async list(filters?: PosSaleFilters): Promise<PosSale[]> {
     const supabase = requireClient();
-    let q = supabase
-      .from("pos_sales")
-      .select("*, pos_sale_items(*)")
-      .order("created_at", { ascending: false })
-      .limit(filters?.limit ?? 100);
+    interface FilterableQuery {
+      eq(col: string, val: unknown): this;
+      gte(col: string, val: unknown): this;
+      lte(col: string, val: unknown): this;
+      ilike(col: string, val: string): this;
+    }
+    const applyFilters = <T extends FilterableQuery>(q: T): T => {
+      let next = q;
+      if (filters?.status) next = next.eq("sale_status", filters.status);
+      if (filters?.dateFrom) next = next.gte("created_at", filters.dateFrom);
+      if (filters?.dateTo) next = next.lte("created_at", filters.dateTo);
+      if (filters?.customerName) next = next.ilike("customer_name", `%${filters.customerName}%`);
+      if (filters?.customerMobile) next = next.ilike("customer_mobile", `%${filters.customerMobile}%`);
+      if (filters?.billNumber) next = next.ilike("bill_number", `%${filters.billNumber}%`);
+      if (filters?.paymentMethod) next = next.eq("payment_method", filters.paymentMethod);
+      if (filters?.minAmount != null) next = next.gte("total_amount", filters.minAmount);
+      if (filters?.maxAmount != null) next = next.lte("total_amount", filters.maxAmount);
+      if (filters?.creditOnly) next = next.eq("payment_method", "credit");
+      if (filters?.cancelledOnly) next = next.eq("sale_status", "cancelled");
+      return next;
+    };
 
-    if (filters?.status) q = q.eq("sale_status", filters.status);
-    if (filters?.dateFrom) q = q.gte("created_at", filters.dateFrom);
-    if (filters?.dateTo) q = q.lte("created_at", filters.dateTo);
-    if (filters?.customerName) q = q.ilike("customer_name", `%${filters.customerName}%`);
-    if (filters?.customerMobile) q = q.ilike("customer_mobile", `%${filters.customerMobile}%`);
-    if (filters?.billNumber) q = q.ilike("bill_number", `%${filters.billNumber}%`);
-    if (filters?.paymentMethod) q = q.eq("payment_method", filters.paymentMethod);
-    if (filters?.minAmount != null) q = q.gte("total_amount", filters.minAmount);
-    if (filters?.maxAmount != null) q = q.lte("total_amount", filters.maxAmount);
-    if (filters?.creditOnly) q = q.eq("payment_method", "credit");
-    if (filters?.cancelledOnly) q = q.eq("sale_status", "cancelled");
+    const qSplits = applyFilters(
+      supabase
+        .from("pos_sales")
+        .select("*, pos_sale_items(*), pos_payment_splits(payment_method, amount)")
+        .order("created_at", { ascending: false })
+        .limit(filters?.limit ?? 100)
+    );
 
-    const { data, error } = await q;
-    if (error) throw error;
+    const primaryRes = await qSplits;
+    let rawRows: unknown[] | null = primaryRes.data as unknown[] | null;
+    if (primaryRes.error) {
+      const qPlain = applyFilters(
+        supabase
+          .from("pos_sales")
+          .select("*, pos_sale_items(*)")
+          .order("created_at", { ascending: false })
+          .limit(filters?.limit ?? 100)
+      );
+      const fbRes = await qPlain;
+      if (fbRes.error) throw fbRes.error;
+      rawRows = fbRes.data as unknown[] | null;
+    }
 
-    let rows = (data ?? []) as PosSale[];
+    let rows = (rawRows ?? []) as PosSale[];
 
     if (filters?.search?.trim()) {
       const s = filters.search.trim().toLowerCase();
@@ -1093,21 +1116,14 @@ export const posService = {
     start.setHours(0, 0, 0, 0);
     const sales = await this.list({ dateFrom: start.toISOString() });
     const completed = sales.filter((s) => s.sale_status === "completed");
+    const breakdown = aggregatePosByPaymentMethod(completed);
     return {
       count: completed.length,
-      total: completed.reduce((s, x) => s + Number(x.total_amount), 0),
-      cash: completed
-        .filter((s) => s.payment_method === "cash")
-        .reduce((s, x) => s + Number(x.total_amount), 0),
-      upi: completed
-        .filter((s) => s.payment_method === "upi")
-        .reduce((s, x) => s + Number(x.total_amount), 0),
-      card: completed
-        .filter((s) => s.payment_method === "card")
-        .reduce((s, x) => s + Number(x.total_amount), 0),
-      credit: completed
-        .filter((s) => s.payment_method === "credit")
-        .reduce((s, x) => s + Number(x.total_amount), 0),
+      total: breakdown.total,
+      cash: breakdown.cash,
+      upi: breakdown.upi,
+      card: breakdown.card,
+      credit: breakdown.credit,
     };
   },
 };

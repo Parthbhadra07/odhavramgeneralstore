@@ -147,8 +147,8 @@ export const customerPriceService = {
       const supabase = requireClient();
       const existingLocal = { ...readLocalPriceMap(customerId) };
 
-      let standardRateByProduct = new Map<string, { pcs: number; pkt?: number | null; box?: number | null }>();
-      let existingDbKeys = new Set<string>();
+      const standardRateByProduct = new Map<string, { pcs: number; pkt?: number | null; box?: number | null }>();
+      const existingDbKeys = new Set<string>();
 
       if (!params.isCreditSale) {
         const prodIds = Array.from(new Set(params.lines.map((l) => l.productId).filter(Boolean)));

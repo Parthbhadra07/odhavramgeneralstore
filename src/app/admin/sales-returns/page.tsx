@@ -9,6 +9,14 @@ import {
   customerService,
   inventoryService,
 } from "@/services/erp";
+import { orderService } from "@/services/order.service";
+import {
+  defaultRestockForReason,
+  extractSalesReturnMeta,
+  type DiffSettlementMethod,
+  type ReplacementExchangeItem,
+} from "@/utils/sales-return-meta";
+import type { Order } from "@/types/database";
 import type {
   SalesReturn,
   Customer,
@@ -47,6 +55,8 @@ const emptyForm = {
   rate: 0,
   createRefund: true,
   refundMethod: "cash" as "cash" | "upi" | "bank_transfer" | "store_credit",
+  restockReturned: true,
+  diffSettlementMethod: "cash" as DiffSettlementMethod,
 };
 
 interface SalesReturnGridRow {
@@ -113,11 +123,15 @@ function srCellClass(extra = "") {
 export default function SalesReturnsPage() {
   const [returns, setReturns] = useState<SalesReturn[]>([]);
   const [posSales, setPosSales] = useState<PosSale[]>([]);
+  const [onlineOrders, setOnlineOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<ErpProduct[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [gridRows, setGridRows] = useState<SalesReturnGridRow[]>([newSalesReturnRow()]);
+  const [replacementItems, setReplacementItems] = useState<ReplacementExchangeItem[]>([]);
+  const [repSearch, setRepSearch] = useState("");
+  const [showRepSuggest, setShowRepSuggest] = useState(false);
   const [activeRowId, setActiveRowId] = useState<string | null>(null);
   const [topSearch, setTopSearch] = useState("");
   const [topSearchIdx, setTopSearchIdx] = useState(0);
@@ -148,6 +162,7 @@ export default function SalesReturnsPage() {
   const load = () => {
     salesReturnService.list().then(setReturns);
     posService.list({ limit: 50 }).then(setPosSales);
+    orderService.getAll().then((o) => setOnlineOrders(o.slice(0, 50))).catch(() => {});
     customerService.list().then(setCustomers);
     inventoryService.listProducts().then(setProducts);
   };
@@ -158,6 +173,8 @@ export default function SalesReturnsPage() {
 
   const selectedPos = posSales.find((s) => s.id === form.posSaleId);
   const posItems = selectedPos?.pos_sale_items ?? [];
+  const selectedOrder = onlineOrders.find((o) => o.id === form.orderId);
+  const orderItems = selectedOrder?.order_items ?? [];
 
   const matchProducts = (raw: string) => {
     const clean = raw.trim().toLowerCase();
@@ -175,6 +192,7 @@ export default function SalesReturnsPage() {
   };
 
   const topMatches = matchProducts(topSearch);
+  const repMatches = matchProducts(repSearch);
   const rowMatches = rowSuggestState ? matchProducts(rowSuggestState.query) : [];
 
   useEffect(() => {
@@ -267,6 +285,9 @@ export default function SalesReturnsPage() {
     setEditingReturnNumber(null);
     setForm({ ...emptyForm, returnDate: new Date().toISOString().slice(0, 10) });
     setGridRows([newSalesReturnRow()]);
+    setReplacementItems([]);
+    setRepSearch("");
+    setShowRepSuggest(false);
     setTopSearch("");
     setShowTopSuggest(false);
     setRowSuggestState(null);
@@ -301,6 +322,8 @@ export default function SalesReturnsPage() {
         };
       });
 
+      const parsedMeta = extractSalesReturnMeta(fullRet.notes, fullRet.reason);
+
       setEditingReturnId(fullRet.id);
       setEditingReturnNumber(fullRet.return_number);
       setForm({
@@ -318,7 +341,10 @@ export default function SalesReturnsPage() {
         returnType: fullRet.return_type,
         reasonNotes: fullRet.reason_notes ?? "",
         createRefund: fullRet.return_type === "refund",
+        restockReturned: parsedMeta.meta.restockReturned,
+        diffSettlementMethod: parsedMeta.meta.diffSettlementMethod ?? "cash",
       });
+      setReplacementItems(parsedMeta.meta.replacementItems);
       setGridRows([...mappedRows, newSalesReturnRow()]);
       setTopSearch("");
       setShowTopSuggest(false);
@@ -447,6 +473,11 @@ export default function SalesReturnsPage() {
 
     setSaving(true);
     try {
+      const cleanedReplacement =
+        form.returnType === "replacement"
+          ? replacementItems.filter((it) => it.productId && Number(it.quantity) > 0)
+          : [];
+
       if (editingReturnId) {
         await salesReturnService.replaceReturn({
           returnId: editingReturnId,
@@ -460,6 +491,9 @@ export default function SalesReturnsPage() {
           returnType: form.returnType,
           reasonNotes: form.reasonNotes.trim() || null,
           refundMethod: form.refundMethod,
+          restockReturned: form.restockReturned,
+          replacementItems: cleanedReplacement,
+          diffSettlementMethod: form.diffSettlementMethod,
           items: filled.map((r) => ({
             existingItemId: r.existingItemId,
             productId: r.productId,
@@ -486,6 +520,9 @@ export default function SalesReturnsPage() {
           reasonNotes: form.reasonNotes.trim() || undefined,
           createRefund: form.returnType === "refund",
           refundMethod: form.refundMethod,
+          restockReturned: form.restockReturned,
+          replacementItems: cleanedReplacement,
+          diffSettlementMethod: form.diffSettlementMethod,
           items: filled.map((r) => ({
             productId: r.productId,
             productName: r.productName,
@@ -495,7 +532,7 @@ export default function SalesReturnsPage() {
             rate: r.rate,
           })),
         });
-        toast.success(`Sales return saved (${filled.length} items) — stock updated`);
+        toast.success(`Sales return saved (${filled.length} items) — stock & accounts updated`);
       }
 
       resetReturnForm(true);
@@ -532,10 +569,51 @@ export default function SalesReturnsPage() {
 
   const printSalesReturn = (r: SalesReturn) => {
     const items = r.sales_return_items ?? [];
+    const { meta } = extractSalesReturnMeta(r.notes, r.reason);
+    const replacementTotal = meta.replacementItems.reduce(
+      (s, it) => s + Number(it.rate || 0) * Number(it.quantity || 0),
+      0
+    );
+    const rows = [
+      ...(items.length > 0
+        ? items
+        : [
+            {
+              product_name: "Returned Merchandise",
+              quantity: 1,
+              rate: r.total_amount,
+            },
+          ]
+      ).map((it, idx) => ({
+        cells: [
+          idx + 1,
+          `${it.product_name || "Item"}${meta.restockReturned ? "" : " (Damaged/Non-Sellable)"}`,
+          `${it.quantity} units`,
+          formatPrice(Number(it.rate || 0)),
+          formatPrice(Number(it.quantity || 1) * Number(it.rate || 0)),
+        ],
+      })),
+      ...meta.replacementItems.map((rep, idx) => ({
+        cells: [
+          `EX-${idx + 1}`,
+          `Replacement Given: ${rep.productName}`,
+          `${rep.quantity} units`,
+          formatPrice(Number(rep.rate || 0)),
+          formatPrice(Number(rep.quantity || 1) * Number(rep.rate || 0)),
+        ],
+      })),
+    ];
+
     printSystematicDocument(
       {
-        docTitle: "SALES RETURN CREDIT NOTE",
-        docBadge: "CUSTOMER CREDIT / REFUND COPY",
+        docTitle:
+          r.return_type === "replacement"
+            ? "SALES REPLACEMENT / EXCHANGE NOTE"
+            : "SALES RETURN CREDIT NOTE",
+        docBadge:
+          r.return_type === "replacement"
+            ? "PRODUCT REPLACEMENT COPY"
+            : "CUSTOMER CREDIT / REFUND COPY",
         docNumber: r.return_number,
         docDate: formatDate(r.return_date),
         partyTitle: "Customer Details",
@@ -546,35 +624,40 @@ export default function SalesReturnsPage() {
         metadata: [
           { label: "Return Reason", value: SALES_RETURN_REASON_LABELS[r.reason] ?? r.reason },
           { label: "Return Type", value: SALES_RETURN_TYPE_LABELS[r.return_type] ?? r.return_type },
+          { label: "Stock Restored?", value: meta.restockReturned ? "Yes (Sellable)" : "No (Damaged / Scrap)" },
           { label: "Original Bill / Order", value: r.pos_sale_id ? `POS Bill #${r.pos_sale_id.slice(0, 8)}` : r.order_id ? `Online Order #${r.order_id.slice(0, 8)}` : "Direct Counter Return" },
-          { label: "Notes", value: r.reason_notes || "Customer returned item in good condition" },
+          { label: "Notes", value: r.reason_notes || (meta.restockReturned ? "Customer returned item in good condition" : "Returned damaged / expired item") },
         ],
         columns: [
-          { header: "#", width: "40px", align: "center" },
-          { header: "Product / Item Returned", align: "left" },
-          { header: "Return Qty", align: "right" },
-          { header: "Original Rate", align: "right" },
-          { header: "Refund / Credit Value", align: "right" },
+          { header: "#", width: "44px", align: "center" },
+          { header: "Product / Item Particulars", align: "left" },
+          { header: "Qty", align: "right" },
+          { header: "Rate", align: "right" },
+          { header: "Value", align: "right" },
         ],
-        rows: (items.length > 0 ? items : [{
-          product_name: "Returned Merchandise",
-          quantity: 1,
-          rate: r.total_amount,
-        }]).map((it, idx) => ({
-          cells: [
-            idx + 1,
-            it.product_name || "Item",
-            `${it.quantity} units`,
-            formatPrice(Number(it.rate || 0)),
-            formatPrice(Number(it.quantity || 1) * Number(it.rate || 0)),
-          ],
-        })),
-        summaryRows: [
-          { label: "Total Credit / Refund Amount", value: formatPrice(r.total_amount), isBold: true, isHighlight: true },
-        ],
+        rows,
+        summaryRows:
+          r.return_type === "replacement" && meta.replacementItems.length > 0
+            ? [
+                { label: "Returned Goods Value", value: formatPrice(r.total_amount) },
+                { label: "Replacement Goods Issued", value: formatPrice(replacementTotal) },
+                {
+                  label: "Net Balance Difference",
+                  value: formatPrice(Math.round((replacementTotal - r.total_amount) * 100) / 100),
+                  isBold: true,
+                  isHighlight: true,
+                },
+              ]
+            : [
+                { label: "Total Credit / Refund Amount", value: formatPrice(r.total_amount), isBold: true, isHighlight: true },
+              ],
         notes: [
-          "The returned items have been inspected and restored back to store inventory.",
-          "Credit amount has been disbursed via cash refund, customer ledger balance adjustment, or product exchange.",
+          meta.restockReturned
+            ? "Returned items have been inspected and restored back to sellable store inventory."
+            : "Returned items marked damaged/expired and excluded from sellable inventory.",
+          r.return_type === "replacement"
+            ? "Replacement item(s) issued to customer against returned merchandise."
+            : "Credit amount settled via refund disbursement or customer ledger balance.",
         ],
         signatories: ["Customer Signature", "Store Cashier", "Manager Authorization"],
       },
@@ -745,6 +828,7 @@ export default function SalesReturnsPage() {
                       customerId: sale?.customer_id ?? "",
                       customerName: sale?.customer_name ?? "",
                       customerMobile: sale?.customer_mobile ?? "",
+                      ...(sale?.payment_method === "credit" ? { returnType: "store_credit" } : {}),
                     });
                   }}
                 >
@@ -754,6 +838,7 @@ export default function SalesReturnsPage() {
                     .map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.bill_number} — {formatPrice(s.total_amount)}
+                        {s.payment_method === "credit" ? " [Credit]" : ""}
                         {s.customer_name ? ` (${s.customer_name})` : ""}
                       </option>
                     ))}
@@ -761,13 +846,30 @@ export default function SalesReturnsPage() {
               </label>
             ) : (
               <label className="font-semibold text-slate-600 lg:col-span-3">
-                Order ID
-                <input
-                  placeholder="Enter Order ID"
+                Online Order Reference
+                <select
+                  className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-800"
                   value={form.orderId}
-                  onChange={(e) => setForm({ ...form, orderId: e.target.value })}
-                  className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
-                />
+                  onChange={(e) => {
+                    const ord = onlineOrders.find((o) => o.id === e.target.value);
+                    setForm({
+                      ...form,
+                      orderId: e.target.value,
+                      customerName: ord?.customer_name ?? "",
+                      customerMobile: ord?.customer_phone ?? "",
+                    });
+                  }}
+                >
+                  <option value="">Select Online Order...</option>
+                  {onlineOrders
+                    .filter((o) => o.order_status !== "cancelled")
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.order_number} — {formatPrice(o.total_amount)}
+                        {o.customer_name ? ` (${o.customer_name})` : ""}
+                      </option>
+                    ))}
+                </select>
               </label>
             )}
 
@@ -806,9 +908,14 @@ export default function SalesReturnsPage() {
               <select
                 className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs"
                 value={form.reason}
-                onChange={(e) =>
-                  setForm({ ...form, reason: e.target.value as typeof form.reason })
-                }
+                onChange={(e) => {
+                  const nextReason = e.target.value as typeof form.reason;
+                  setForm({
+                    ...form,
+                    reason: nextReason,
+                    restockReturned: defaultRestockForReason(nextReason),
+                  });
+                }}
               >
                 {SALES_RETURN_REASONS.map((r) => (
                   <option key={r} value={r}>
@@ -935,6 +1042,20 @@ export default function SalesReturnsPage() {
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <label
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 h-9 text-xs font-semibold text-slate-700 cursor-pointer"
+                  title="Uncheck if returned items are damaged/expired and cannot be resold"
+                >
+                  <input
+                    type="checkbox"
+                    checked={form.restockReturned}
+                    onChange={(e) =>
+                      setForm({ ...form, restockReturned: e.target.checked })
+                    }
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Restock to Sellable Inventory</span>
+                </label>
                 {form.returnType === "refund" && (
                   <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
                     <span>Refund Mode:</span>
@@ -982,6 +1103,38 @@ export default function SalesReturnsPage() {
                 </Button>
               </div>
             </div>
+
+            {form.sourceType === "order" && orderItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                <span className="font-bold text-slate-600 mr-1">
+                  Order Items ({selectedOrder?.order_number}):
+                </span>
+                {orderItems.map((it) => {
+                  const prodName = it.products?.name ?? `Product`;
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() =>
+                        addItemToReturnGrid({
+                          productId: it.product_id,
+                          productName: prodName,
+                          barcode: it.products?.barcode ?? undefined,
+                          quantity: 1,
+                          rate: Number(it.price ?? 0),
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <span>+ {prodName}</span>
+                      <span className="text-emerald-700">
+                        ({it.quantity} @ {formatPrice(it.price)})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {posItems.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
@@ -1271,6 +1424,213 @@ export default function SalesReturnsPage() {
             </ul>
           )}
 
+          {/* Replacement Items Given to Customer (when returnType === "replacement") */}
+          {form.returnType === "replacement" && (
+            <div className="border-t border-indigo-200 bg-indigo-50/40 px-4 py-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-indigo-950">
+                    Replacement Item(s) Issued to Customer
+                  </h3>
+                  <p className="text-[11px] text-indigo-700">
+                    These products are deducted from store inventory as the exchange given out.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const filled = gridRows.filter((r) => r.productId);
+                      setReplacementItems(
+                        filled.map((r) => ({
+                          productId: r.productId,
+                          productName: r.productName,
+                          barcode: r.barcode || null,
+                          quantity: r.quantity,
+                          rate: r.rate,
+                        }))
+                      );
+                    }}
+                    className="h-8 text-xs bg-white border-indigo-300 text-indigo-800 hover:bg-indigo-100"
+                  >
+                    Same as Returned Items (1-to-1)
+                  </Button>
+                </div>
+              </div>
+
+              <div className="relative max-w-md">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={repSearch}
+                  onFocus={() => {
+                    if (repSearch.trim()) setShowRepSuggest(true);
+                  }}
+                  onBlur={() => setTimeout(() => setShowRepSuggest(false), 150)}
+                  onChange={(e) => {
+                    setRepSearch(e.target.value);
+                    setShowRepSuggest(Boolean(e.target.value.trim()));
+                  }}
+                  placeholder="Search replacement product to hand out..."
+                  className="h-8 w-full rounded-lg border border-indigo-200 bg-white pl-8 pr-3 text-xs focus:border-indigo-500 focus:outline-none"
+                />
+                {showRepSuggest && repMatches.length > 0 && (
+                  <ul className="absolute left-0 top-full z-50 mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
+                    {repMatches.map((p) => (
+                      <li key={p.id}>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setReplacementItems((prev) => {
+                              const idx = prev.findIndex((x) => x.productId === p.id);
+                              if (idx >= 0) {
+                                return prev.map((x, i) =>
+                                  i === idx ? { ...x, quantity: x.quantity + 1 } : x
+                                );
+                              }
+                              return [
+                                ...prev,
+                                {
+                                  productId: p.id,
+                                  productName: p.name,
+                                  barcode: p.barcode ?? null,
+                                  quantity: 1,
+                                  rate: Number(p.selling_price ?? p.price ?? 0),
+                                },
+                              ];
+                            });
+                            setRepSearch("");
+                            setShowRepSuggest(false);
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-indigo-50"
+                        >
+                          <span className="font-medium text-slate-900 truncate pr-2">{p.name}</span>
+                          <span className="font-mono font-bold text-indigo-800 shrink-0">
+                            {formatPrice(p.selling_price ?? p.price ?? 0)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {replacementItems.length > 0 ? (
+                <div className="space-y-1.5">
+                  {replacementItems.map((rep, idx) => (
+                    <div
+                      key={`${rep.productId}-${idx}`}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs"
+                    >
+                      <span className="flex-1 min-w-[160px] font-semibold text-slate-900">
+                        {rep.productName}
+                      </span>
+                      <label className="flex items-center gap-1 text-slate-600">
+                        Qty:
+                        <input
+                          type="number"
+                          step="any"
+                          min={0.01}
+                          value={rep.quantity}
+                          onChange={(e) => {
+                            const val = Number(e.target.value) || 0;
+                            setReplacementItems((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, quantity: val } : x))
+                            );
+                          }}
+                          className="h-7 w-16 rounded border border-slate-300 px-1.5 text-right font-bold"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-slate-600">
+                        Rate:
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={rep.rate}
+                          onChange={(e) => {
+                            const val = Number(e.target.value) || 0;
+                            setReplacementItems((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, rate: val } : x))
+                            );
+                          }}
+                          className="h-7 w-20 rounded border border-slate-300 px-1.5 text-right font-mono"
+                        />
+                      </label>
+                      <span className="w-20 text-right font-mono font-bold text-indigo-900">
+                        {formatPrice(rep.quantity * rep.rate)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReplacementItems((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="rounded p-1 text-rose-600 hover:bg-rose-50"
+                        aria-label="Remove replacement item"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  {(() => {
+                    const retTot = gridRows
+                      .filter((r) => r.productId)
+                      .reduce((s, r) => s + Number(r.lineTotal || r.rate * r.quantity || 0), 0);
+                    const repTot = replacementItems.reduce(
+                      (s, it) => s + Number(it.quantity || 0) * Number(it.rate || 0),
+                      0
+                    );
+                    const diff = Math.round((repTot - retTot) * 100) / 100;
+                    if (Math.abs(diff) < 0.01) {
+                      return (
+                        <p className="text-xs font-semibold text-emerald-700">
+                          Even Exchange ({formatPrice(retTot)} returned vs {formatPrice(repTot)} issued) — Net difference ₹0
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
+                        <span className="font-bold text-indigo-950">
+                          {diff > 0
+                            ? `Customer Pays Difference: +${formatPrice(diff)}`
+                            : `Balance to Return to Customer: ${formatPrice(Math.abs(diff))}`}
+                        </span>
+                        <label className="flex items-center gap-1.5 font-semibold text-slate-700">
+                          Difference Mode:
+                          <select
+                            value={form.diffSettlementMethod}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                diffSettlementMethod: e.target.value as DiffSettlementMethod,
+                              })
+                            }
+                            className="h-7 rounded border border-slate-300 bg-white px-2 text-xs"
+                          >
+                            <option value="cash">Cash</option>
+                            <option value="upi">UPI</option>
+                            <option value="card">Card</option>
+                            {diff > 0 ? (
+                              <option value="credit">Add to Customer Khata (Credit)</option>
+                            ) : (
+                              <option value="store_credit">Adjust Customer Khata (Store Credit)</option>
+                            )}
+                          </select>
+                        </label>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-700 font-medium">
+                  No replacement item selected yet — click &ldquo;Same as Returned Items&rdquo; or search a product above to deduct replacement stock.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Footer */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-slate-50 px-4 py-3">
             <div className="text-xs text-slate-600">
@@ -1285,7 +1645,9 @@ export default function SalesReturnsPage() {
                 </strong>
               </span>
               <span className="ml-3 text-slate-500">
-                Stock, ledger, profit &amp; refund reflect immediately on save.
+                {form.returnType === "replacement"
+                  ? "Exchange stock & net balance sync immediately on save."
+                  : "Stock, ledger, profit & refund reflect immediately on save."}
               </span>
             </div>
             <div className="flex items-center gap-4">
