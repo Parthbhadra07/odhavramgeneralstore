@@ -18,19 +18,70 @@ export const supplierService = {
 
     const supabase = requireClient();
     const ids = suppliers.map((s) => s.id);
-    const { data: bills } = await supabase
-      .from("purchase_bills")
-      .select("supplier_id, total_amount, invoice_date")
-      .in("supplier_id", ids);
+    const [billsRes, paymentsRes, returnsRes] = await Promise.all([
+      supabase
+        .from("purchase_bills")
+        .select("supplier_id, total_amount, invoice_date, payment_type")
+        .in("supplier_id", ids),
+      supabase
+        .from("supplier_payments")
+        .select("supplier_id, amount, reference_number")
+        .in("supplier_id", ids),
+      supabase
+        .from("purchase_returns")
+        .select("supplier_id, total_amount")
+        .in("supplier_id", ids),
+    ]);
+
+    const bills = billsRes.data ?? [];
+    const payments = paymentsRes.data ?? [];
+    const returns = returnsRes.data ?? [];
 
     return suppliers.map((s) => {
-      const supplierBills = (bills ?? []).filter((b) => b.supplier_id === s.id);
-      const sorted = supplierBills.sort(
+      const supplierBills = bills.filter((b) => b.supplier_id === s.id);
+      const supplierPayments = payments.filter((p) => p.supplier_id === s.id);
+      const supplierReturns = returns.filter((r) => r.supplier_id === s.id);
+      const sorted = [...supplierBills].sort(
         (a, b) => new Date(b.invoice_date).getTime() - new Date(a.invoice_date).getTime()
       );
+
+      const totalCreditPurchases = supplierBills
+        .filter((b) => b.payment_type !== "cash")
+        .reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
+
+      const totalManualPayments = supplierPayments
+        .filter((p) => !String(p.reference_number || "").startsWith("CASH-PUR-"))
+        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+      const totalReturns = supplierReturns.reduce(
+        (sum, r) => sum + Number(r.total_amount || 0),
+        0
+      );
+
+      // If no bills exist at all, supplier cannot have bill-based outstanding due
+      const exactOutstanding =
+        supplierBills.length === 0
+          ? 0
+          : Math.max(
+              0,
+              Math.round((totalCreditPurchases - totalManualPayments - totalReturns) * 100) / 100
+            );
+
+      // Heal stale cached outstanding_amount in suppliers table if drifted
+      if (Math.abs(Number(s.outstanding_amount || 0) - exactOutstanding) > 0.01) {
+        void supabase
+          .from("suppliers")
+          .update({
+            outstanding_amount: exactOutstanding,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", s.id);
+      }
+
       return {
         ...s,
-        total_purchases: supplierBills.reduce((sum, b) => sum + Number(b.total_amount), 0),
+        outstanding_amount: exactOutstanding,
+        total_purchases: supplierBills.reduce((sum, b) => sum + Number(b.total_amount || 0), 0),
         last_purchase_date: sorted[0]?.invoice_date ?? null,
         purchase_count: supplierBills.length,
       };
@@ -98,19 +149,7 @@ export const supplierService = {
     }
     if (insertRes.error) throw insertRes.error;
 
-    const supplier = await supabase
-      .from("suppliers")
-      .select("outstanding_amount")
-      .eq("id", params.supplierId)
-      .single();
-    const outstanding = Math.max(
-      0,
-      Number(supplier.data?.outstanding_amount ?? 0) - params.amount
-    );
-    await supabase
-      .from("suppliers")
-      .update({ outstanding_amount: outstanding, updated_at: new Date().toISOString() })
-      .eq("id", params.supplierId);
+    await this.syncSupplierOutstanding(params.supplierId);
 
     return insertRes.data as SupplierPayment;
   },
@@ -133,9 +172,7 @@ export const supplierService = {
       .single();
     if (fetchErr || !oldPayment) throw new Error("Payment record not found");
 
-    const oldAmount = Number(oldPayment.amount) || 0;
     const newAmount = Number(params.amount) || 0;
-    const isAutoCashPur = String(oldPayment.reference_number || "").startsWith("CASH-PUR-");
 
     const updatePayload: Record<string, unknown> = {
       supplier_id: params.supplierId,
@@ -167,51 +204,10 @@ export const supplierService = {
     }
     if (updRes.error) throw updRes.error;
 
-    if (!isAutoCashPur) {
-      if (oldPayment.supplier_id === params.supplierId) {
-        const delta = newAmount - oldAmount;
-        if (Math.abs(delta) > 0.001) {
-          const { data: supp } = await supabase
-            .from("suppliers")
-            .select("outstanding_amount")
-            .eq("id", params.supplierId)
-            .single();
-          const nextBal = Math.max(0, Number(supp?.outstanding_amount ?? 0) - delta);
-          await supabase
-            .from("suppliers")
-            .update({ outstanding_amount: nextBal, updated_at: new Date().toISOString() })
-            .eq("id", params.supplierId);
-        }
-      } else {
-        // Restore old supplier balance and deduct from new supplier
-        if (oldPayment.supplier_id) {
-          const { data: oldSupp } = await supabase
-            .from("suppliers")
-            .select("outstanding_amount")
-            .eq("id", oldPayment.supplier_id)
-            .single();
-          await supabase
-            .from("suppliers")
-            .update({
-              outstanding_amount: Number(oldSupp?.outstanding_amount ?? 0) + oldAmount,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", oldPayment.supplier_id);
-        }
-        const { data: newSupp } = await supabase
-          .from("suppliers")
-          .select("outstanding_amount")
-          .eq("id", params.supplierId)
-          .single();
-        await supabase
-          .from("suppliers")
-          .update({
-            outstanding_amount: Math.max(0, Number(newSupp?.outstanding_amount ?? 0) - newAmount),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", params.supplierId);
-      }
+    if (oldPayment.supplier_id && oldPayment.supplier_id !== params.supplierId) {
+      await this.syncSupplierOutstanding(oldPayment.supplier_id);
     }
+    await this.syncSupplierOutstanding(params.supplierId);
 
     return updRes.data as SupplierPayment;
   },
@@ -225,25 +221,73 @@ export const supplierService = {
       .single();
     if (pErr || !payment) throw new Error("Payment record not found");
 
-    const isAutoCashPur = payment.reference_number?.startsWith("CASH-PUR-");
-    if (!isAutoCashPur) {
-      const { data: supplier } = await supabase
-        .from("suppliers")
-        .select("outstanding_amount")
-        .eq("id", payment.supplier_id)
-        .single();
-
-      if (supplier) {
-        const restored = Number(supplier.outstanding_amount ?? 0) + Number(payment.amount);
-        await supabase
-          .from("suppliers")
-          .update({ outstanding_amount: restored, updated_at: new Date().toISOString() })
-          .eq("id", payment.supplier_id);
-      }
-    }
-
     const { error } = await supabase.from("supplier_payments").delete().eq("id", paymentId);
     if (error) throw error;
+
+    if (payment.supplier_id) {
+      await this.syncSupplierOutstanding(payment.supplier_id);
+    }
+  },
+
+  /**
+   * Reconciles and persists suppliers.outstanding_amount directly from
+   * credit purchase_bills minus non-auto-cash supplier_payments.
+   */
+  async syncSupplierOutstanding(supplierId: string): Promise<number> {
+    if (!supplierId) return 0;
+    const supabase = requireClient();
+
+    const [billsRes, paymentsRes, returnsRes] = await Promise.all([
+      supabase
+        .from("purchase_bills")
+        .select("total_amount, payment_type")
+        .eq("supplier_id", supplierId),
+      supabase
+        .from("supplier_payments")
+        .select("amount, reference_number")
+        .eq("supplier_id", supplierId),
+      supabase
+        .from("purchase_returns")
+        .select("total_amount")
+        .eq("supplier_id", supplierId),
+    ]);
+
+    if (billsRes.error) throw billsRes.error;
+    if (paymentsRes.error) throw paymentsRes.error;
+    if (returnsRes.error) throw returnsRes.error;
+
+    const bills = billsRes.data ?? [];
+    const totalCreditPurchases = bills
+      .filter((b) => b.payment_type !== "cash")
+      .reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
+
+    const totalManualPayments = (paymentsRes.data ?? [])
+      .filter((p) => !String(p.reference_number || "").startsWith("CASH-PUR-"))
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+    const totalReturns = (returnsRes.data ?? []).reduce(
+      (sum, r) => sum + Number(r.total_amount || 0),
+      0
+    );
+
+    const exactOutstanding =
+      bills.length === 0
+        ? 0
+        : Math.max(
+            0,
+            Math.round((totalCreditPurchases - totalManualPayments - totalReturns) * 100) / 100
+          );
+
+    const { error: updErr } = await supabase
+      .from("suppliers")
+      .update({
+        outstanding_amount: exactOutstanding,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", supplierId);
+
+    if (updErr) throw updErr;
+    return exactOutstanding;
   },
 
   async getSupplierBillsWithBalances(supplierId: string) {
@@ -354,14 +398,20 @@ export const supplierService = {
   },
 
   async getLedger(supplierId: string) {
-    const [purchases, payments] = await Promise.all([
+    const supabase = requireClient();
+    const [purchases, payments, returnsRes] = await Promise.all([
       this.getPurchaseHistory(supplierId),
       this.getPayments(supplierId),
+      supabase
+        .from("purchase_returns")
+        .select("id, return_number, return_date, total_amount, reason, reason_notes, notes")
+        .eq("supplier_id", supplierId)
+        .order("return_date", { ascending: false }),
     ]);
 
     type LedgerEntry = {
       date: string;
-      type: "purchase" | "payment";
+      type: "purchase" | "payment" | "purchase_return";
       reference: string;
       debit: number;
       credit: number;
@@ -387,6 +437,14 @@ export const supplierService = {
         paymentId: p.id,
         paymentMethod: p.payment_method,
         notes: p.notes,
+      })),
+      ...(returnsRes.data ?? []).map((pr) => ({
+        date: pr.return_date,
+        type: "purchase_return" as const,
+        reference: `${pr.return_number} (Debit Note${pr.reason ? ` · ${pr.reason}` : ""})`,
+        debit: 0,
+        credit: Number(pr.total_amount || 0),
+        notes: pr.reason_notes ?? pr.notes,
       })),
     ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 

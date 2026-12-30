@@ -49,17 +49,23 @@ export function StatCard({
       <div className="flex items-start justify-between gap-2 sm:gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
-            <p className="text-xs font-medium text-gray-500 sm:text-sm">{label}</p>
+            <p className="text-xs font-medium text-gray-500 sm:text-sm leading-snug">{label}</p>
             {isClickable && (
               <span className="rounded bg-blue-50 px-1.5 py-0.2 text-[9px] sm:text-[10px] font-bold text-blue-700 border border-blue-200">
                 {clickableHint ?? "Breakdown"}
               </span>
             )}
           </div>
-          <p className="mt-1 truncate text-lg font-bold text-gray-900 sm:text-2xl">{value}</p>
-          {subtext && <p className="mt-0.5 text-[11px] sm:text-xs text-gray-500 font-medium truncate sm:whitespace-normal">{subtext}</p>}
+          <p className="mt-1 text-base font-bold text-gray-900 sm:text-xl leading-tight tabular-nums break-words">
+            {value}
+          </p>
+          {subtext && (
+            <p className="mt-1 text-[11px] sm:text-xs text-gray-500 font-medium whitespace-normal leading-snug break-words">
+              {subtext}
+            </p>
+          )}
         </div>
-        <div className={cn("shrink-0 rounded-lg sm:rounded-xl p-2 sm:p-2.5 text-white shadow-xs sm:shadow-sm", color)}>
+        <div className={cn("shrink-0 rounded-lg sm:rounded-xl p-1.5 sm:p-2.5 text-white shadow-xs sm:shadow-sm", color)}>
           <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
         </div>
       </div>

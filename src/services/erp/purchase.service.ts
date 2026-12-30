@@ -1,6 +1,92 @@
 import { requireClient } from "@/lib/supabase/client";
 import type { PurchaseBill } from "@/types/erp";
 import { lineItemInclusiveGst } from "@/utils/gst";
+import { supplierService } from "./supplier.service";
+
+async function applySafeStockDelta(
+  productId: string,
+  delta: number,
+  referenceId: string,
+  notes: string
+) {
+  if (!productId || Math.abs(delta) < 0.0001) return;
+  const supabase = requireClient();
+  const { error } = await supabase.rpc("apply_stock_movement", {
+    p_product_id: productId,
+    p_quantity: delta,
+    p_movement_type: "adjustment",
+    p_reference_type: "purchase_bill",
+    p_reference_id: referenceId,
+    p_notes: notes,
+  });
+
+  if (!error) return;
+
+  if (delta < 0 && error.message.toLowerCase().includes("insufficient stock")) {
+    const { data: prod } = await supabase
+      .from("products")
+      .select("stock")
+      .eq("id", productId)
+      .single();
+    const avail = Math.max(0, Number((prod as { stock?: number } | null)?.stock ?? 0));
+    if (avail > 0) {
+      const { error: clampErr } = await supabase.rpc("apply_stock_movement", {
+        p_product_id: productId,
+        p_quantity: -avail,
+        p_movement_type: "adjustment",
+        p_reference_type: "purchase_bill",
+        p_reference_id: referenceId,
+        p_notes: `${notes} (clamped to available stock ${avail})`,
+      });
+      if (clampErr) throw clampErr;
+    }
+    return;
+  }
+
+  throw error;
+}
+
+async function applySafeLotDelta(
+  lotId: string,
+  delta: number,
+  referenceId: string,
+  notes: string
+) {
+  if (!lotId || Math.abs(delta) < 0.0001) return;
+  const supabase = requireClient();
+  const { error } = await supabase.rpc("apply_lot_stock_movement", {
+    p_lot_id: lotId,
+    p_quantity: delta,
+    p_movement_type: "adjustment",
+    p_reference_type: "purchase_bill",
+    p_reference_id: referenceId,
+    p_notes: notes,
+  });
+
+  if (!error) return;
+
+  if (delta < 0 && error.message.toLowerCase().includes("insufficient")) {
+    const { data: lot } = await supabase
+      .from("product_lots")
+      .select("current_stock")
+      .eq("id", lotId)
+      .single();
+    const avail = Math.max(0, Number((lot as { current_stock?: number } | null)?.current_stock ?? 0));
+    if (avail > 0) {
+      await supabase.rpc("apply_lot_stock_movement", {
+        p_lot_id: lotId,
+        p_quantity: -avail,
+        p_movement_type: "adjustment",
+        p_reference_type: "purchase_bill",
+        p_reference_id: referenceId,
+        p_notes: `${notes} (clamped to available lot ${avail})`,
+      });
+    }
+    return;
+  }
+
+  throw error;
+}
 
 export const purchaseService = {
   async list(): Promise<PurchaseBill[]> {
@@ -134,34 +220,27 @@ export const purchaseService = {
     }
 
     if (paymentType === "cash") {
-      // Instant cash settlement: record payment audit voucher, do not increase debt
+      // Instant cash settlement: record payment audit voucher linked to purchase_bill_id
       try {
-        await supabase.from("supplier_payments").insert({
+        const payRow: Record<string, unknown> = {
           supplier_id: params.supplierId,
+          purchase_bill_id: billId,
           amount: total,
           payment_method: "cash",
           reference_number: `CASH-PUR-${params.billNumber}`,
           notes: `Instant Cash settlement for Purchase Bill #${params.billNumber}`,
           payment_date: params.invoiceDate,
           created_by: user?.id ?? null,
-        });
+        };
+        const res = await supabase.from("supplier_payments").insert(payRow);
+        if (res.error && res.error.message.includes("purchase_bill_id")) {
+          delete payRow.purchase_bill_id;
+          await supabase.from("supplier_payments").insert(payRow);
+        }
       } catch {}
-    } else {
-      // Credit purchase: add to supplier's outstanding balance
-      const { data: supplier } = await supabase
-        .from("suppliers")
-        .select("outstanding_amount")
-        .eq("id", params.supplierId)
-        .single();
-
-      await supabase
-        .from("suppliers")
-        .update({
-          outstanding_amount: Number(supplier?.outstanding_amount ?? 0) + total,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", params.supplierId);
     }
+
+    await supplierService.syncSupplierOutstanding(params.supplierId);
 
     return this.getById(billId) as Promise<PurchaseBill>;
   },
@@ -196,14 +275,12 @@ export const purchaseService = {
     const qtyDiff = newQty - oldQty;
 
     if (qtyDiff !== 0) {
-      await supabase.rpc("apply_stock_movement", {
-        p_product_id: params.productId ?? item.product_id,
-        p_quantity: qtyDiff,
-        p_movement_type: "adjustment",
-        p_reference_type: "purchase_bill",
-        p_reference_id: params.billId,
-        p_notes: `Purchase edit qty ${oldQty} → ${newQty}`,
-      });
+      await applySafeStockDelta(
+        params.productId ?? item.product_id,
+        qtyDiff,
+        params.billId,
+        `Purchase edit qty ${oldQty} → ${newQty}`
+      );
 
       const { data: lot } = await supabase
         .from("product_lots")
@@ -212,14 +289,12 @@ export const purchaseService = {
         .maybeSingle();
 
       if (lot) {
-        await supabase.rpc("apply_lot_stock_movement", {
-          p_lot_id: lot.id,
-          p_quantity: qtyDiff,
-          p_movement_type: "adjustment",
-          p_reference_type: "purchase_bill",
-          p_reference_id: params.billId,
-          p_notes: `Purchase edit qty ${oldQty} → ${newQty}`,
-        });
+        await applySafeLotDelta(
+          lot.id,
+          qtyDiff,
+          params.billId,
+          `Purchase edit qty ${oldQty} → ${newQty}`
+        );
       }
     }
 
@@ -315,6 +390,13 @@ export const purchaseService = {
         .eq("id", params.billId);
     }
 
+    if (bill.supplier_id) {
+      await supplierService.syncSupplierOutstanding(bill.supplier_id);
+    }
+    if (params.supplierId && params.supplierId !== bill.supplier_id) {
+      await supplierService.syncSupplierOutstanding(params.supplierId);
+    }
+
     return this.getById(params.billId) as Promise<PurchaseBill>;
   },
 
@@ -368,29 +450,50 @@ export const purchaseService = {
       }
     }
 
-    // 1. Delete removed (or product-replaced) items cleanly; triggers adjust product stock (-OLD.quantity)
+    // 1. Delete removed (or product-replaced) items cleanly; verify stock reversal
     const removedItems = oldItems.filter((it) => !keptOldIds.has(it.id));
     for (const rem of removedItems) {
+      const remQty = Number(rem.quantity) || 0;
       await supabase.from("product_lots").delete().eq("purchase_item_id", rem.id);
+
+      const { count: beforeMovCount } = await supabase
+        .from("stock_movements")
+        .select("id", { count: "exact", head: true })
+        .eq("reference_type", "purchase_bill")
+        .eq("reference_id", params.billId);
+
       const { error: delErr } = await supabase.from("purchase_items").delete().eq("id", rem.id);
       if (delErr) throw delErr;
+
+      const { count: afterMovCount } = await supabase
+        .from("stock_movements")
+        .select("id", { count: "exact", head: true })
+        .eq("reference_type", "purchase_bill")
+        .eq("reference_id", params.billId);
+
+      if ((afterMovCount ?? 0) <= (beforeMovCount ?? 0) && remQty > 0) {
+        await applySafeStockDelta(
+          rem.product_id,
+          -remQty,
+          params.billId,
+          `Purchase bill #${params.billNumber} edit — removed item`
+        );
+      }
     }
 
-    // 2. Update existing items in place + apply stock/lot delta
+    // 2. Update existing items in place + apply verified stock/lot delta
     for (const { oldItem, next } of toUpdate) {
       const oldQty = Number(oldItem.quantity) || 0;
       const newQty = Number(next.quantity) || 0;
       const qtyDiff = newQty - oldQty;
 
-      if (qtyDiff !== 0) {
-        await supabase.rpc("apply_stock_movement", {
-          p_product_id: next.productId,
-          p_quantity: qtyDiff,
-          p_movement_type: "adjustment",
-          p_reference_type: "purchase_bill",
-          p_reference_id: params.billId,
-          p_notes: `Purchase bill #${params.billNumber} edit qty ${oldQty} -> ${newQty}`,
-        });
+      if (Math.abs(qtyDiff) > 0.0001) {
+        await applySafeStockDelta(
+          next.productId,
+          qtyDiff,
+          params.billId,
+          `Purchase bill #${params.billNumber} edit qty ${oldQty} -> ${newQty}`
+        );
 
         const { data: lot } = await supabase
           .from("product_lots")
@@ -399,14 +502,12 @@ export const purchaseService = {
           .maybeSingle();
 
         if (lot) {
-          await supabase.rpc("apply_lot_stock_movement", {
-            p_lot_id: lot.id,
-            p_quantity: qtyDiff,
-            p_movement_type: "adjustment",
-            p_reference_type: "purchase_bill",
-            p_reference_id: params.billId,
-            p_notes: `Purchase bill #${params.billNumber} edit qty ${oldQty} -> ${newQty}`,
-          });
+          await applySafeLotDelta(
+            lot.id,
+            qtyDiff,
+            params.billId,
+            `Purchase bill #${params.billNumber} edit qty ${oldQty} -> ${newQty}`
+          );
         }
       }
 
@@ -506,78 +607,10 @@ export const purchaseService = {
       sgst += gst.sgst;
     }
     const newTotal = Math.round((subtotal + cgst + sgst) * 100) / 100;
-    const oldTotal = Number(oldBill.total_amount) || 0;
-    const oldIsCash = oldBill.payment_type === "cash";
-    const newPaymentType = params.paymentType ?? (oldBill.payment_type as "credit" | "cash") ?? "credit";
 
-    // 6. Reconcile supplier outstanding / cash voucher
-    if (!oldIsCash && newPaymentType !== "cash" && oldBill.supplier_id === params.supplierId) {
-      const diff = newTotal - oldTotal;
-      if (Math.abs(diff) > 0.001) {
-        const { data: supplier } = await supabase
-          .from("suppliers")
-          .select("outstanding_amount")
-          .eq("id", params.supplierId)
-          .single();
-        await supabase
-          .from("suppliers")
-          .update({
-            outstanding_amount: Math.max(0, Number(supplier?.outstanding_amount ?? 0) + diff),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", params.supplierId);
-      }
-    } else {
-      // Reverse old impact
-      if (!oldIsCash && oldBill.supplier_id) {
-        const { data: oldSup } = await supabase
-          .from("suppliers")
-          .select("outstanding_amount")
-          .eq("id", oldBill.supplier_id)
-          .single();
-        await supabase
-          .from("suppliers")
-          .update({
-            outstanding_amount: Math.max(0, Number(oldSup?.outstanding_amount ?? 0) - oldTotal),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", oldBill.supplier_id);
-      } else if (oldIsCash && oldBill.supplier_id) {
-        await supabase
-          .from("supplier_payments")
-          .delete()
-          .eq("supplier_id", oldBill.supplier_id)
-          .eq("reference_number", `CASH-PUR-${oldBill.bill_number}`);
-      }
-
-      // Apply new impact
-      if (newPaymentType !== "cash") {
-        const { data: newSup } = await supabase
-          .from("suppliers")
-          .select("outstanding_amount")
-          .eq("id", params.supplierId)
-          .single();
-        await supabase
-          .from("suppliers")
-          .update({
-            outstanding_amount: Number(newSup?.outstanding_amount ?? 0) + newTotal,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", params.supplierId);
-      } else {
-        try {
-          await supabase.from("supplier_payments").insert({
-            supplier_id: params.supplierId,
-            amount: newTotal,
-            payment_method: "cash",
-            reference_number: `CASH-PUR-${params.billNumber}`,
-            notes: `Instant Cash settlement for Purchase Bill #${params.billNumber}`,
-            payment_date: params.invoiceDate,
-            created_by: user?.id ?? null,
-          });
-        } catch {}
-      }
-    }
+    // 6. Update purchase_bills row FIRST so supplier ledger sync sees updated totals & payment type
+    const newPaymentType =
+      params.paymentType ?? (oldBill.payment_type as "credit" | "cash") ?? "credit";
 
     const { error: updBillErr } = await supabase
       .from("purchase_bills")
@@ -596,6 +629,48 @@ export const purchaseService = {
       .eq("id", params.billId);
     if (updBillErr) throw updBillErr;
 
+    // 7. Clean up old auto cash vouchers for this bill and recreate if cash
+    try {
+      await supabase
+        .from("supplier_payments")
+        .delete()
+        .eq("purchase_bill_id", params.billId)
+        .like("reference_number", "CASH-PUR-%");
+    } catch {}
+    if (oldBill.supplier_id) {
+      await supabase
+        .from("supplier_payments")
+        .delete()
+        .eq("supplier_id", oldBill.supplier_id)
+        .eq("reference_number", `CASH-PUR-${oldBill.bill_number}`);
+    }
+
+    if (newPaymentType === "cash") {
+      try {
+        const payRow: Record<string, unknown> = {
+          supplier_id: params.supplierId,
+          purchase_bill_id: params.billId,
+          amount: newTotal,
+          payment_method: "cash",
+          reference_number: `CASH-PUR-${params.billNumber}`,
+          notes: `Instant Cash settlement for Purchase Bill #${params.billNumber}`,
+          payment_date: params.invoiceDate,
+          created_by: user?.id ?? null,
+        };
+        const res = await supabase.from("supplier_payments").insert(payRow);
+        if (res.error && res.error.message.includes("purchase_bill_id")) {
+          delete payRow.purchase_bill_id;
+          await supabase.from("supplier_payments").insert(payRow);
+        }
+      } catch {}
+    }
+
+    // 8. Reconcile exact supplier outstanding balance on both new & previous supplier
+    await supplierService.syncSupplierOutstanding(params.supplierId);
+    if (oldBill.supplier_id && oldBill.supplier_id !== params.supplierId) {
+      await supplierService.syncSupplierOutstanding(oldBill.supplier_id);
+    }
+
     return this.getById(params.billId) as Promise<PurchaseBill>;
   },
 
@@ -604,33 +679,61 @@ export const purchaseService = {
     const bill = await this.getById(id);
     if (!bill) return;
 
+    const itemIds = (bill.purchase_items ?? []).map((it) => it.id);
+    if (itemIds.length > 0) {
+      await supabase.from("product_lots").delete().in("purchase_item_id", itemIds);
+    }
+
+    // Count stock movements for this bill BEFORE delete so we can verify DB delete trigger ran
+    const { count: beforeMovCount } = await supabase
+      .from("stock_movements")
+      .select("id", { count: "exact", head: true })
+      .eq("reference_type", "purchase_bill")
+      .eq("reference_id", id);
+
+    // Delete linked auto cash payment vouchers (both by purchase_bill_id and legacy ref pattern)
+    try {
+      await supabase
+        .from("supplier_payments")
+        .delete()
+        .eq("purchase_bill_id", id)
+        .like("reference_number", "CASH-PUR-%");
+    } catch {}
+    if (bill.supplier_id) {
+      await supabase
+        .from("supplier_payments")
+        .delete()
+        .eq("supplier_id", bill.supplier_id)
+        .eq("reference_number", `CASH-PUR-${bill.bill_number}`);
+    }
+
     const { error } = await supabase.from("purchase_bills").delete().eq("id", id);
     if (error) throw error;
 
-    if (bill.supplier_id) {
-      if (bill.payment_type !== "cash") {
-        const { data: supplier } = await supabase
-          .from("suppliers")
-          .select("outstanding_amount")
-          .eq("id", bill.supplier_id)
-          .single();
-        await supabase
-          .from("suppliers")
-          .update({
-            outstanding_amount: Math.max(
-              0,
-              Number(supplier?.outstanding_amount ?? 0) - Number(bill.total_amount)
-            ),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", bill.supplier_id);
-      } else {
-        await supabase
-          .from("supplier_payments")
-          .delete()
-          .eq("supplier_id", bill.supplier_id)
-          .eq("reference_number", `CASH-PUR-${bill.bill_number}`);
+    // Guarantee stock deduction even if DB trigger wasn't active on cascade delete
+    const { count: afterMovCount } = await supabase
+      .from("stock_movements")
+      .select("id", { count: "exact", head: true })
+      .eq("reference_type", "purchase_bill")
+      .eq("reference_id", id);
+
+    if ((afterMovCount ?? 0) <= (beforeMovCount ?? 0)) {
+      for (const item of bill.purchase_items ?? []) {
+        const qty = Number(item.quantity) || 0;
+        if (qty > 0 && item.product_id) {
+          await applySafeStockDelta(
+            item.product_id,
+            -qty,
+            id,
+            `Purchase bill #${bill.bill_number} deleted — stock reversed`
+          );
+        }
       }
+    }
+
+    // Reconcile supplier ledger outstanding balance immediately
+    if (bill.supplier_id) {
+      await supplierService.syncSupplierOutstanding(bill.supplier_id);
     }
   },
 

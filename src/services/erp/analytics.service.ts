@@ -6,7 +6,10 @@ import { erpReportsService } from "./reports.service";
 import { creditService } from "./credit.service";
 
 function dayKey(d: Date) {
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function lastNDays(n: number): string[] {
@@ -24,9 +27,11 @@ export const analyticsService = {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const todayIso = today.toISOString();
+    const todayEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59, 999).toISOString();
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString();
     const monthEnd = new Date().toISOString();
 
+    const supabase = requireClient();
     const [
       orderStats,
       posToday,
@@ -36,16 +41,31 @@ export const analyticsService = {
       monthPl,
       posSalesToday,
       creditStats,
+      todayRefundsRes,
     ] = await Promise.all([
       orderService.getDashboardStats(),
       posService.getTodayStats(),
       posService.list({ dateFrom: monthStart }),
       inventoryService.getInventoryValue(),
-      erpReportsService.dailyProfit(dayKey(today)),
+      erpReportsService.profitLoss(todayIso, todayEnd),
       erpReportsService.profitLoss(monthStart, monthEnd),
       posService.list({ dateFrom: todayIso }),
       creditService.getDashboardStats().catch(() => null),
+      supabase
+        .from("refunds")
+        .select("amount, refund_method, status")
+        .eq("status", "paid")
+        .gte("paid_at", todayIso)
+        .lte("paid_at", todayEnd),
     ]);
+
+    const todayRefunds = todayRefundsRes.data ?? [];
+    const todayCashRefunds = todayRefunds
+      .filter((r) => r.refund_method === "cash")
+      .reduce((s, r) => s + Number(r.amount || 0), 0);
+    const todayUpiRefunds = todayRefunds
+      .filter((r) => r.refund_method === "upi" || r.refund_method === "bank_transfer")
+      .reduce((s, r) => s + Number(r.amount || 0), 0);
 
     const posCashSales = posSalesToday
       .filter((s) => s.sale_status === "completed" && s.payment_method === "cash")
@@ -57,8 +77,14 @@ export const analyticsService = {
     const creditCashCollection = creditStats?.todaysCashCollection ?? 0;
     const creditUpiCollection = creditStats?.todaysUpiCollection ?? 0;
 
-    const totalCashCollection = posCashSales + creditCashCollection;
-    const totalUpiCollection = posUpiSales + creditUpiCollection;
+    const totalCashCollection = Math.max(
+      0,
+      Math.round((posCashSales + creditCashCollection - todayCashRefunds) * 100) / 100
+    );
+    const totalUpiCollection = Math.max(
+      0,
+      Math.round((posUpiSales + creditUpiCollection - todayUpiRefunds) * 100) / 100
+    );
 
     return {
       todayOnlineSales: orderStats.todaySales,

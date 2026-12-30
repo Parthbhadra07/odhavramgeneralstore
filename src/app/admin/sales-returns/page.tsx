@@ -22,6 +22,8 @@ import {
   SALES_RETURN_REASON_LABELS,
   SALES_RETURN_TYPES,
   SALES_RETURN_TYPE_LABELS,
+  REFUND_METHODS,
+  REFUND_METHOD_LABELS,
 } from "@/lib/erp/constants";
 import { Button } from "@/components/ui/button";
 import { ActionButton } from "@/components/admin/action-button";
@@ -44,7 +46,7 @@ const emptyForm = {
   quantity: 1,
   rate: 0,
   createRefund: true,
-  refundMethod: "cash" as const,
+  refundMethod: "cash" as "cash" | "upi" | "bank_transfer" | "store_credit",
 };
 
 interface SalesReturnGridRow {
@@ -932,7 +934,32 @@ export default function SalesReturnsPage() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {form.returnType === "refund" && (
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                    <span>Refund Mode:</span>
+                    <select
+                      value={form.refundMethod}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          refundMethod: e.target.value as
+                            | "cash"
+                            | "upi"
+                            | "bank_transfer"
+                            | "store_credit",
+                        })
+                      }
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
+                    >
+                      {REFUND_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {REFUND_METHOD_LABELS[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <input
                   placeholder="Optional return notes..."
                   value={form.reasonNotes}
@@ -1258,7 +1285,7 @@ export default function SalesReturnsPage() {
                 </strong>
               </span>
               <span className="ml-3 text-slate-500">
-                Stock will automatically be restored upon saving.
+                Stock, ledger, profit &amp; refund reflect immediately on save.
               </span>
             </div>
             <div className="flex items-center gap-4">

@@ -40,10 +40,17 @@ export default function ProfitLossPage() {
 
   const [dateFrom, setDateFrom] = useState(() => {
     const d = new Date();
-    d.setDate(1);
-    return d.toISOString().slice(0, 10);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    return `${y}-${m}-01`;
   });
-  const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dateTo, setDateTo] = useState(() => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  });
   const [pl, setPl] = useState<ProfitReport | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -53,7 +60,8 @@ export default function ProfitLossPage() {
     let to: string;
     const now = new Date();
     if (period === "today") {
-      from = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      from = start.toISOString();
       to = now.toISOString();
     } else if (period === "month") {
       from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
@@ -63,11 +71,15 @@ export default function ProfitLossPage() {
         selectedQuarter === "all"
           ? getFYDateRange(selectedFY)
           : getQuarterDateRange(selectedFY, selectedQuarter);
-      from = `${range.startDate}T00:00:00.000Z`;
-      to = `${range.endDate}T23:59:59.999Z`;
+      const [sy, sm, sd] = range.startDate.split("-").map(Number);
+      const [ey, em, ed] = range.endDate.split("-").map(Number);
+      from = new Date(sy, sm - 1, sd, 0, 0, 0, 0).toISOString();
+      to = new Date(ey, em - 1, ed, 23, 59, 59, 999).toISOString();
     } else {
-      from = `${dateFrom}T00:00:00.000Z`;
-      to = `${dateTo}T23:59:59.999Z`;
+      const [sy, sm, sd] = dateFrom.split("-").map(Number);
+      const [ey, em, ed] = dateTo.split("-").map(Number);
+      from = new Date(sy, sm - 1, sd, 0, 0, 0, 0).toISOString();
+      to = new Date(ey, em - 1, ed, 23, 59, 59, 999).toISOString();
     }
     erpReportsService.profitLoss(from, to).then(setPl).finally(() => setLoading(false));
   };
@@ -101,7 +113,7 @@ export default function ProfitLossPage() {
           { cells: [3, "III. Net Merchandise Revenue (I - II)", "Net Revenue", formatPrice(pl.netSales ?? (pl.revenue - pl.salesReturns))] },
           { cells: [4, "IV. Cost of Goods Sold (Materials Consumed / COGS)", "Direct Cost", formatPrice(pl.cogs)] },
           { cells: [5, "V. Gross Profit Margin on Merchandise (III - IV)", "Trading Profit", formatPrice(pl.grossProfit)] },
-          { cells: [6, "VI. Other Operating Income (Delivery Fees Inward + Return Credits)", "Other Income", `+ ${formatPrice(Number(pl.deliveryCharges || 0) + Number(pl.purchaseReturns || 0))}`] },
+          { cells: [6, "VI. Other Operating Income (Delivery Fees Inward)", "Other Income", `+ ${formatPrice(Number(pl.deliveryCharges || 0))}`] },
           { cells: [7, "VII. Store Operating Overheads & Expenses", "Indirect Expenses", `- ${formatPrice(pl.expenses + (pl.deliveryFuelExpense || 0))}`] },
           ...(pl.expensesBreakdown || []).map((e, idx) => ({
             cells: [
@@ -119,8 +131,7 @@ export default function ProfitLossPage() {
               `- ${formatPrice(pl.deliveryFuelExpense || 0)}`,
             ],
           }] : []),
-          { cells: [8, "VIII. Sales & Bill Level Price Discounts", "Discounts", `- ${formatPrice(pl.discounts)}`] },
-          { cells: [9, "IX. Net Profit / (Loss) for the Period", "Bottom Line Profit", formatPrice(pl.netProfit)] },
+          { cells: [8, "VIII. Net Profit / (Loss) for the Period", "Bottom Line Profit", formatPrice(pl.netProfit)] },
         ],
         summaryRows: [
           { label: "Gross Profit Margin", value: formatPrice(pl.grossProfit), isBold: true },
@@ -175,10 +186,10 @@ export default function ProfitLossPage() {
   const tradingCrTotal = netSales + (!isGrossProfit ? Math.abs(grossProfit) : 0);
   const tradingBalancedTotal = Math.max(tradingDrTotal, tradingCrTotal);
 
-  // Profit & Loss Section
-  const otherIncome = (pl?.deliveryCharges ?? 0) + (pl?.purchaseReturns ?? 0);
+  // Profit & Loss Section (purchaseReturns adjusts netPurchases; discounts already deducted from net POS sales)
+  const otherIncome = pl?.deliveryCharges ?? 0;
   const deliveryFuel = pl?.deliveryFuelExpense ?? 0;
-  const operatingExpenses = (pl?.expenses ?? 0) + (pl?.discounts ?? 0) + deliveryFuel;
+  const operatingExpenses = (pl?.expenses ?? 0) + deliveryFuel;
   const netProfit = pl?.netProfit ?? 0;
   const isNetProfit = netProfit >= 0;
 
@@ -577,11 +588,11 @@ export default function ProfitLossPage() {
                             </div>
                           )}
 
-                          {/* Sales Discounts Allowed */}
+                          {/* Sales Discounts Allowed (Memo — already deducted from Gross Sales) */}
                           {pl.discounts > 0 && (
-                            <div className="flex justify-between items-center text-slate-700">
-                              <span>To Discounts Allowed to Customers</span>
-                              <span className="font-mono font-semibold">{formatPrice(pl.discounts)}</span>
+                            <div className="flex justify-between items-center text-slate-400">
+                              <span>Discounts Allowed (Already Netted in Sales)</span>
+                              <span className="font-mono">{formatPrice(pl.discounts)}</span>
                             </div>
                           )}
 
@@ -631,13 +642,6 @@ export default function ProfitLossPage() {
                                 </p>
                               </div>
                               <span className="font-mono font-semibold">{formatPrice(pl.deliveryCharges)}</span>
-                            </div>
-                          )}
-
-                          {pl.purchaseReturns > 0 && (
-                            <div className="flex justify-between items-center text-slate-800">
-                              <span>By Purchase Return Credits Received</span>
-                              <span className="font-mono font-semibold">{formatPrice(pl.purchaseReturns)}</span>
                             </div>
                           )}
 
@@ -740,11 +744,6 @@ export default function ProfitLossPage() {
                     <tr>
                       <td className="p-2.5 pl-6">Delivery Charges Inward</td>
                       <td className="p-2.5 text-right font-mono">{formatPrice(pl.deliveryCharges)}</td>
-                      <td className="p-2.5 text-right font-mono"></td>
-                    </tr>
-                    <tr>
-                      <td className="p-2.5 pl-6">Purchase Return Credits</td>
-                      <td className="p-2.5 text-right font-mono">{formatPrice(pl.purchaseReturns)}</td>
                       <td className="p-2.5 text-right font-mono"></td>
                     </tr>
                     <tr className="font-bold text-slate-900 bg-slate-50/50">

@@ -78,7 +78,9 @@ export const refundService = {
         customer_name: params.customerName ?? null,
         amount: params.amount,
         refund_method: params.refundMethod,
-        status: "pending",
+        status: "paid",
+        approved_by: user?.id ?? null,
+        paid_at: new Date().toISOString(),
         notes: params.notes ?? null,
         created_by: user?.id ?? null,
       })

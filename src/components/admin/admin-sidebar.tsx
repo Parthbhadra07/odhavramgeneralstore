@@ -1,10 +1,13 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   LayoutDashboard,
+  Pin,
+  PinOff,
   Package,
   FolderTree,
   ShoppingCart,
@@ -194,6 +197,150 @@ export function AdminSidebar({
     }))
     .filter((group) => group.links.length > 0);
 
+  const checkLinkActive = (href: string) => {
+    const tabParam = searchParams?.get("tab");
+    const isLinkWithTab = href.includes("?tab=");
+    if (isLinkWithTab) {
+      return pathname === "/admin/products" && href.includes(`tab=${tabParam}`);
+    }
+    const cleanPathname = pathname?.replace(/\/+$/, "") || "/";
+    const cleanHref = href.replace(/\/+$/, "") || "/";
+    return cleanPathname === cleanHref && (!tabParam || href !== "/admin/products");
+  };
+
+  const [pinnedHrefs, setPinnedHrefs] = useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("ogs_sidebar_pinned_items");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setPinnedHrefs(parsed.filter((x): x is string => typeof x === "string"));
+        }
+      }
+    } catch {}
+  }, []);
+
+  const togglePin = (href: string, label: string) => {
+    setPinnedHrefs((prev) => {
+      const exists = prev.includes(href);
+      const next = exists ? prev.filter((h) => h !== href) : [...prev, href];
+      try {
+        window.localStorage.setItem("ogs_sidebar_pinned_items", JSON.stringify(next));
+      } catch {}
+      toast.success(exists ? `Unpinned "${label}"` : `Pinned "${label}" to top`);
+      return next;
+    });
+  };
+
+  const allVisibleLinks = visibleNavGroups.flatMap((g) => g.links);
+  const pinnedLinks = pinnedHrefs
+    .map((href) => allVisibleLinks.find((l) => l.href === href))
+    .filter((l): l is NonNullable<typeof l> => Boolean(l));
+
+  const renderNavLink = (
+    {
+      href,
+      label,
+      icon: Icon,
+      shortcut,
+      badgeTag,
+    }: {
+      href: string;
+      label: string;
+      icon: any;
+      shortcut?: string;
+      badgeTag?: string;
+    },
+    inPinnedSection = false
+  ) => {
+    const isActive = checkLinkActive(href);
+    const showBadge = href === "/admin/orders" && newOrderCount > 0;
+    const isPinned = pinnedHrefs.includes(href);
+
+    return (
+      <div key={`${inPinnedSection ? "pin-" : ""}${href}`} className="group relative flex items-center">
+        <Link
+          href={href}
+          onClick={onNavigate}
+          title={
+            collapsed
+              ? `${label}${badgeTag ? ` [${badgeTag}]` : ""}${shortcut ? ` (${shortcut})` : ""}`
+              : undefined
+          }
+          className={cn(
+            "relative flex flex-1 min-w-0 items-center rounded-lg text-sm font-medium transition-colors",
+            collapsed ? "justify-center px-2 py-2.5" : "gap-2.5 px-3 py-2",
+            !collapsed && "pr-8",
+            isActive
+              ? "bg-green-50 text-green-800"
+              : inPinnedSection
+              ? "bg-amber-50/40 text-gray-800 hover:bg-amber-50"
+              : "text-gray-600 hover:bg-gray-50"
+          )}
+        >
+          <Icon
+            className={cn(
+              "h-4 w-4 shrink-0",
+              collapsed && "h-[18px] w-[18px]",
+              badgeTag === "QUICK" && !isActive && "text-amber-600",
+              inPinnedSection && !isActive && "text-emerald-700"
+            )}
+          />
+          {!collapsed && <span className="flex-1 truncate">{label}</span>}
+          {!collapsed && badgeTag && (
+            <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-800">
+              {badgeTag}
+            </span>
+          )}
+          {!collapsed && shortcut && (
+            <kbd className="hidden sm:inline-flex items-center rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[9.5px] font-mono font-semibold text-gray-400 group-hover:bg-white group-hover:text-blue-700 group-hover:border-blue-200 transition">
+              {shortcut}
+            </kbd>
+          )}
+          {!collapsed && showBadge && (
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-xs font-bold text-white">
+              {newOrderCount > 99 ? "99+" : newOrderCount}
+            </span>
+          )}
+          {collapsed && showBadge && (
+            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" />
+          )}
+          {collapsed && badgeTag === "QUICK" && (
+            <span className="absolute right-1 bottom-1 rounded bg-amber-400 px-0.5 text-[7px] font-black leading-none text-amber-950">
+              Q
+            </span>
+          )}
+        </Link>
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              togglePin(href, label);
+            }}
+            title={isPinned ? `Unpin ${label}` : `Pin ${label} to top`}
+            aria-label={isPinned ? `Unpin ${label}` : `Pin ${label} to top`}
+            className={cn(
+              "absolute right-1.5 rounded p-1 transition cursor-pointer",
+              isPinned
+                ? "text-amber-600 opacity-85 hover:bg-amber-100 hover:opacity-100"
+                : "text-gray-400 opacity-0 group-hover:opacity-100 hover:bg-gray-200/70 hover:text-gray-700"
+            )}
+          >
+            {isPinned ? (
+              <PinOff className="h-3 w-3" />
+            ) : (
+              <Pin className="h-3 w-3" />
+            )}
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const handleLogout = async () => {
     onNavigate?.();
     await authService.signOut();
@@ -279,6 +426,26 @@ export function AdminSidebar({
           collapsed ? "px-2 py-3 space-y-2.5" : "p-3"
         )}
       >
+        {/* Pinned Quick-Access Section */}
+        {pinnedLinks.length > 0 && (
+          <div className={cn(!collapsed && "rounded-xl border border-amber-200/80 bg-amber-50/30 p-1.5")}>
+            {!collapsed ? (
+              <p className="mb-1 flex items-center justify-between px-2 text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                <span className="inline-flex items-center gap-1">
+                  <Pin className="h-3 w-3" />
+                  <span>Pinned</span>
+                </span>
+                <span>{pinnedLinks.length}</span>
+              </p>
+            ) : (
+              <div className="mx-2 mb-1.5 border-t-2 border-amber-400" title="Pinned" />
+            )}
+            <div className="space-y-0.5">
+              {pinnedLinks.map((item) => renderNavLink(item, true))}
+            </div>
+          </div>
+        )}
+
         {visibleNavGroups.map((group) => (
           <div key={group.label}>
             {!collapsed ? (
@@ -289,70 +456,7 @@ export function AdminSidebar({
               <div className="mx-2 mb-1.5 border-t border-gray-200/80" title={group.label} />
             )}
             <div className="space-y-0.5">
-              {group.links.map(({ href, label, icon: Icon, shortcut, badgeTag }) => {
-                const tabParam = searchParams?.get("tab");
-                const isLinkWithTab = href.includes("?tab=");
-                let isActive = false;
-                if (isLinkWithTab) {
-                  isActive = pathname === "/admin/products" && href.includes(`tab=${tabParam}`);
-                } else {
-                  const cleanPathname = pathname?.replace(/\/+$/, "") || "/";
-                  const cleanHref = href.replace(/\/+$/, "") || "/";
-                  isActive = cleanPathname === cleanHref && (!tabParam || href !== "/admin/products");
-                }
-                const showBadge = href === "/admin/orders" && newOrderCount > 0;
-                return (
-                  <Link
-                    key={href}
-                    href={href}
-                    onClick={onNavigate}
-                    title={
-                      collapsed
-                        ? `${label}${badgeTag ? ` [${badgeTag}]` : ""}${shortcut ? ` (${shortcut})` : ""}`
-                        : undefined
-                    }
-                    className={cn(
-                      "group relative flex items-center rounded-lg text-sm font-medium transition-colors",
-                      collapsed ? "justify-center px-2 py-2.5" : "gap-2.5 px-3 py-2",
-                      isActive
-                        ? "bg-green-50 text-green-800"
-                        : "text-gray-600 hover:bg-gray-50"
-                    )}
-                  >
-                    <Icon
-                      className={cn(
-                        "h-4 w-4 shrink-0",
-                        collapsed && "h-[18px] w-[18px]",
-                        badgeTag === "QUICK" && !isActive && "text-amber-600"
-                      )}
-                    />
-                    {!collapsed && <span className="flex-1 truncate">{label}</span>}
-                    {!collapsed && badgeTag && (
-                      <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-800">
-                        {badgeTag}
-                      </span>
-                    )}
-                    {!collapsed && shortcut && (
-                      <kbd className="hidden sm:inline-flex items-center rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[9.5px] font-mono font-semibold text-gray-400 group-hover:bg-white group-hover:text-blue-700 group-hover:border-blue-200 transition">
-                        {shortcut}
-                      </kbd>
-                    )}
-                    {!collapsed && showBadge && (
-                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-xs font-bold text-white">
-                        {newOrderCount > 99 ? "99+" : newOrderCount}
-                      </span>
-                    )}
-                    {collapsed && showBadge && (
-                      <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" />
-                    )}
-                    {collapsed && badgeTag === "QUICK" && (
-                      <span className="absolute right-1 bottom-1 rounded bg-amber-400 px-0.5 text-[7px] font-black leading-none text-amber-950">
-                        Q
-                      </span>
-                    )}
-                  </Link>
-                );
-              })}
+              {group.links.map((item) => renderNavLink(item, false))}
             </div>
           </div>
         ))}

@@ -5,6 +5,18 @@ import { expenseService } from "./expense.service";
 import { orderService } from "@/services/order.service";
 import type { ProfitReport } from "@/types/erp";
 
+function toLocalDateStr(isoOrDate: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(isoOrDate.trim())) {
+    return isoOrDate.trim();
+  }
+  const d = new Date(isoOrDate);
+  if (isNaN(d.getTime())) return isoOrDate.slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export const erpReportsService = {
   async salesSummary(period: "day" | "week" | "month" | "year" = "month") {
     const now = new Date();
@@ -112,6 +124,8 @@ export const erpReportsService = {
 
   async profitLoss(from: string, to: string): Promise<ProfitReport> {
     const supabase = requireClient();
+    const fromDateStr = toLocalDateStr(from);
+    const toDateStr = toLocalDateStr(to);
     const [
       sales,
       expenses,
@@ -120,21 +134,22 @@ export const erpReportsService = {
       salesReturnRes,
       posItemsRes,
       orderItemsRes,
+      salesReturnItemsRes,
       purchaseBillsRes,
     ] = await Promise.all([
       this.salesInRange(from, to),
-      expenseService.list({ from, to }),
+      expenseService.list({ from: fromDateStr, to: toDateStr }),
       inventoryService.getInventoryValue(),
       supabase
         .from("purchase_returns")
         .select("total_amount")
-        .gte("return_date", from.slice(0, 10))
-        .lte("return_date", to.slice(0, 10)),
+        .gte("return_date", fromDateStr)
+        .lte("return_date", toDateStr),
       supabase
         .from("sales_returns")
         .select("total_amount")
-        .gte("return_date", from.slice(0, 10))
-        .lte("return_date", to.slice(0, 10)),
+        .gte("return_date", fromDateStr)
+        .lte("return_date", toDateStr),
       supabase
         .from("pos_sale_items")
         .select("quantity, rate, product_id, pos_sales!inner(created_at, sale_status), products(purchase_price, price)")
@@ -148,10 +163,15 @@ export const erpReportsService = {
         .lte("orders.created_at", to)
         .neq("orders.order_status", "cancelled"),
       supabase
+        .from("sales_return_items")
+        .select("quantity, rate, product_id, sales_returns!inner(return_date), products(purchase_price, price)")
+        .gte("sales_returns.return_date", fromDateStr)
+        .lte("sales_returns.return_date", toDateStr),
+      supabase
         .from("purchase_bills")
         .select("total_amount")
-        .gte("invoice_date", from.slice(0, 10))
-        .lte("invoice_date", to.slice(0, 10)),
+        .gte("invoice_date", fromDateStr)
+        .lte("invoice_date", toDateStr),
     ]);
 
     const expenseTotal = expenses.reduce((s, e) => s + Number(e.amount), 0);
@@ -202,8 +222,17 @@ export const erpReportsService = {
       onlineCogs = sales.onlineCogs ?? 0;
     }
 
-    // Combined Cost of Goods Sold
-    const cogs = Math.round((posCogs + onlineCogs) * 100) / 100;
+    // Recover COGS of returned goods restored back into inventory
+    let returnedCogs = 0;
+    for (const item of salesReturnItemsRes.data ?? []) {
+      const prod = item.products as { purchase_price?: number; price?: number } | null;
+      const pp = Number(prod?.purchase_price ?? 0);
+      const unitCost = pp > 0 ? pp : Number(item.rate ?? prod?.price ?? 0) * 0.85;
+      returnedCogs += Number(item.quantity || 1) * unitCost;
+    }
+
+    // Combined Cost of Goods Sold (net of returned stock cost)
+    const cogs = Math.max(0, Math.round((posCogs + onlineCogs - returnedCogs) * 100) / 100);
 
     // Standard Double-Entry Accounting Equations
     // 1. Trading Account (Goods Sold):
@@ -214,11 +243,12 @@ export const erpReportsService = {
     const grossProfitMargin = netSales > 0 ? Math.round(((netSales - cogs) / netSales) * 1000) / 10 : 0;
 
     // 2. Profit & Loss Account (Operating Incomes and Expenses):
-    // Operating Incomes: Delivery fees collected + Purchase return credits
-    const totalOtherIncome = sales.deliveryCharges + purchaseReturns;
+    // Operating Incomes: Delivery fees collected (purchaseReturns reduces netPurchases, not profit)
+    const totalOtherIncome = sales.deliveryCharges;
 
-    // Operating Expenses: Cash expenses + Customer discounts + Delivery Fuel & Transit Expense
-    const totalOperatingExpenses = expenseTotal + sales.discounts + sales.deliveryFuelExpense;
+    // Operating Expenses: Cash expenses + Delivery Fuel & Transit Expense
+    // (sales.revenue is already net of POS bill discounts, so do not subtract sales.discounts twice)
+    const totalOperatingExpenses = expenseTotal + sales.deliveryFuelExpense;
 
     // Net Profit: Gross Profit + Other Operating Income - Operating Expenses
     const netProfit = Math.round((grossProfit + totalOtherIncome - totalOperatingExpenses) * 100) / 100;
@@ -253,6 +283,12 @@ export const erpReportsService = {
   },
 
   async dailyProfit(date: string) {
+    const m = date.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      const start = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+      const end = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999);
+      return this.profitLoss(start.toISOString(), end.toISOString());
+    }
     const from = `${date}T00:00:00.000Z`;
     const to = `${date}T23:59:59.999Z`;
     return this.profitLoss(from, to);

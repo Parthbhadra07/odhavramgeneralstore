@@ -63,6 +63,21 @@ export function formatDate(date: string): string {
   }).format(new Date(date));
 }
 
+export function formatDateOnly(date: string): string {
+  if (!date) return "—";
+  const isoMatch = date.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  const parsed = new Date(date);
+  if (isNaN(parsed.getTime())) return date;
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).format(parsed);
+}
+
 export function slugify(text: string): string {
   return text
     .toLowerCase()

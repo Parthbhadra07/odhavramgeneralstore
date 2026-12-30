@@ -6,7 +6,7 @@ import { cashClosingService } from "@/services/erp";
 import type { CashClosing } from "@/types/erp";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatPrice, formatDate } from "@/utils/format";
+import { formatPrice, formatDateOnly } from "@/utils/format";
 import { printSystematicDocument } from "@/utils/document-print";
 
 export default function CashClosingPage() {
@@ -31,9 +31,9 @@ export default function CashClosingPage() {
       {
         docTitle: "DAILY CASH REGISTER CLOSING AUDIT",
         docBadge: "END-OF-DAY VOUCHER",
-        docDate: formatDate(c.closing_date),
+        docDate: formatDateOnly(c.closing_date),
         metadata: [
-          { label: "Closing Date", value: formatDate(c.closing_date) },
+          { label: "Closing Date", value: formatDateOnly(c.closing_date) },
           { label: "Total Turnover", value: formatPrice(totalSales) },
           { label: "Physical Drawer Cash", value: formatPrice(c.closing_cash) },
         ],
@@ -83,7 +83,7 @@ export default function CashClosingPage() {
         rows: closings.map((c, idx) => ({
           cells: [
             idx + 1,
-            formatDate(c.closing_date),
+            formatDateOnly(c.closing_date),
             formatPrice(c.opening_cash),
             formatPrice(c.cash_sales),
             formatPrice(c.upi_sales),
@@ -140,7 +140,7 @@ export default function CashClosingPage() {
         <div className="mb-6 rounded-2xl border border-gray-200 bg-white p-5 shadow-xs">
           <div className="flex items-center justify-between border-b pb-3 mb-4">
             <h2 className="font-bold text-base text-gray-900">
-              Latest Closing Summary — {formatDate(closings[0].closing_date)}
+              Latest Closing Summary — {formatDateOnly(closings[0].closing_date)}
             </h2>
             <Button
               size="sm"
@@ -195,7 +195,7 @@ export default function CashClosingPage() {
             <tbody className="divide-y divide-gray-100">
               {closings.map((c) => (
                 <tr key={c.id} className="transition-colors hover:bg-gray-50/80">
-                  <td className="p-3 text-gray-700 font-medium">{formatDate(c.closing_date)}</td>
+                  <td className="p-3 text-gray-700 font-medium">{formatDateOnly(c.closing_date)}</td>
                   <td className="p-3 text-gray-600">{formatPrice(c.opening_cash)}</td>
                   <td className="p-3 font-semibold text-emerald-700">{formatPrice(c.cash_sales)}</td>
                   <td className="p-3 text-gray-600">{formatPrice(c.upi_sales)}</td>

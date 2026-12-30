@@ -3,29 +3,44 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  ArrowRight,
   Banknote,
   Building2,
+  Calendar,
+  CheckCircle2,
   FileEdit,
-  Loader2,
+  FileText,
+  Hash,
   Pencil,
-  Plus,
   Printer,
   Receipt,
+  RotateCcw,
   Search,
   Trash2,
+  UserCheck,
   Wallet,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { supplierService } from "@/services/erp";
 import type { SupplierPayment, SupplierWithStats } from "@/types/erp";
+import { APP_NAME } from "@/lib/constants";
+import { useStoreSettings } from "@/hooks/use-store-settings";
 import { Button } from "@/components/ui/button";
 import { ResponsiveTable } from "@/components/admin/responsive-table";
 import { ActionButton } from "@/components/admin/action-button";
-import { formatDate, formatPrice } from "@/utils/format";
+import { formatDateOnly, formatPrice } from "@/utils/format";
 import { printSystematicDocument } from "@/utils/document-print";
-import { printSupplierPaymentReceipt } from "@/utils/supplier-payment-receipt";
+import { numberToIndianWords } from "@/utils/agency-invoice-print";
+import {
+  generatePhysicalSupplierReceiptSlipDocument,
+  parseSupplierReceiptMeta,
+  printPhysicalSupplierReceiptSlip,
+  printSupplierPaymentBothReceipts,
+  printSupplierPaymentReceipt,
+  serializeSupplierReceiptNotes,
+  serializeSupplierReceiptReference,
+  type SupplierReceiptPaymentInput,
+} from "@/utils/supplier-payment-receipt";
 
 type PaymentWithSupplier = SupplierPayment & {
   suppliers?: {
@@ -50,54 +65,66 @@ type SupplierBillWithBalance = {
   isFullySettled: boolean;
 };
 
-interface PaymentVoucherRow {
-  id: string;
+type PaymentMode = "cash" | "cheque" | "upi" | "bank_transfer";
+
+interface ReceiptFormState {
   supplierId: string;
+  receiptNo: string;
+  paymentDate: string;
+  paidBy: string;
+  amount: string;
+  paymentMethod: PaymentMode;
+  instrumentNo: string;
   purchaseBillId: string;
-  referenceNumber: string;
-  notes: string;
-  amount: number;
+  billNo: string;
+  billDate: string;
+  remarks: string;
 }
 
-function newVoucherRow(): PaymentVoucherRow {
+function createInitialForm(storeName: string): ReceiptFormState {
   return {
-    id: `payrow-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     supplierId: "",
+    receiptNo: "",
+    paymentDate: new Date().toISOString().slice(0, 10),
+    paidBy: storeName,
+    amount: "",
+    paymentMethod: "cash",
+    instrumentNo: "Cash",
     purchaseBillId: "",
-    referenceNumber: "",
-    notes: "",
-    amount: 0,
+    billNo: "",
+    billDate: "",
+    remarks: "",
   };
 }
 
-function voucherCellClass(extra = "") {
-  return `h-8 w-full border-0 bg-transparent px-2 text-xs sm:text-sm outline-none focus:bg-amber-50 ${extra}`;
-}
-
 export default function SupplierPaymentsPage() {
+  const { settings } = useStoreSettings();
+  const defaultStoreName = settings?.store_name || APP_NAME;
+
   const [suppliers, setSuppliers] = useState<SupplierWithStats[]>([]);
   const [payments, setPayments] = useState<PaymentWithSupplier[]>([]);
-  const [billsBySupplier, setBillsBySupplier] = useState<
-    Record<string, SupplierBillWithBalance[]>
-  >({});
-  const [loadingBillsMap, setLoadingBillsMap] = useState<Record<string, boolean>>({});
+  const [supplierBills, setSupplierBills] = useState<SupplierBillWithBalance[]>([]);
+  const [loadingBills, setLoadingBills] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Tally F5 Voucher Header State
-  const [voucherDate, setVoucherDate] = useState(() =>
-    new Date().toISOString().slice(0, 10)
+  const [form, setForm] = useState<ReceiptFormState>(() =>
+    createInitialForm(APP_NAME)
   );
-  const [accountMode, setAccountMode] = useState<
-    "cash" | "upi" | "bank_transfer" | "cheque"
-  >("cash");
-  const [voucherNarration, setVoucherNarration] = useState("");
-  const [rows, setRows] = useState<PaymentVoucherRow[]>([newVoucherRow()]);
-  const [activeRowId, setActiveRowId] = useState<string | null>(null);
 
-  // In-Tab Edit Voucher State
+  useEffect(() => {
+    if (!settings?.store_name) return;
+    setForm((prev) =>
+      !prev.paidBy || prev.paidBy === APP_NAME
+        ? { ...prev, paidBy: settings.store_name }
+        : prev
+    );
+  }, [settings?.store_name]);
+
+  // In-Tab Edit Mode State
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
-  const [editingRefLabel, setEditingRefLabel] = useState<string | null>(null);
+  const [editingOriginalAmount, setEditingOriginalAmount] = useState<number>(0);
+  const [editingOriginalSupplierId, setEditingOriginalSupplierId] = useState<string>("");
   const [showEditLookupModal, setShowEditLookupModal] = useState(false);
   const [editLookupQuery, setEditLookupQuery] = useState("");
   const [editLookupMatches, setEditLookupMatches] = useState<PaymentWithSupplier[]>([]);
@@ -113,7 +140,8 @@ export default function SupplierPaymentsPage() {
     supplier: SupplierWithStats;
   } | null>(null);
 
-  const voucherRef = useRef<HTMLDivElement>(null);
+  const formCardRef = useRef<HTMLDivElement>(null);
+  const amountInputRef = useRef<HTMLInputElement>(null);
   const editLookupInputRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
@@ -136,140 +164,136 @@ export default function SupplierPaymentsPage() {
     void load();
   }, []);
 
-  const ensureSupplierBillsLoaded = async (supplierId: string) => {
-    if (!supplierId || billsBySupplier[supplierId]) return;
-    setLoadingBillsMap((m) => ({ ...m, [supplierId]: true }));
+  const fetchSupplierBills = async (supplierId: string) => {
+    if (!supplierId) {
+      setSupplierBills([]);
+      return;
+    }
+    setLoadingBills(true);
     try {
       const bills = await supplierService.getSupplierBillsWithBalances(supplierId);
-      setBillsBySupplier((prev) => ({ ...prev, [supplierId]: bills }));
+      setSupplierBills(bills);
     } catch {
-      setBillsBySupplier((prev) => ({ ...prev, [supplierId]: [] }));
+      setSupplierBills([]);
     } finally {
-      setLoadingBillsMap((m) => ({ ...m, [supplierId]: false }));
+      setLoadingBills(false);
     }
   };
 
-  const resetVoucher = () => {
+  const resetForm = () => {
     setEditingPaymentId(null);
-    setEditingRefLabel(null);
-    setVoucherDate(new Date().toISOString().slice(0, 10));
-    setAccountMode("cash");
-    setVoucherNarration("");
-    setRows([newVoucherRow()]);
-    setActiveRowId(null);
+    setEditingOriginalAmount(0);
+    setEditingOriginalSupplierId("");
+    setForm(createInitialForm(defaultStoreName));
+    setSupplierBills([]);
   };
 
-  const focusCell = (id: string) => {
-    requestAnimationFrame(() => {
-      const el = document.getElementById(id) as HTMLInputElement | null;
-      if (!el) return;
-      el.focus();
-      el.select();
-    });
-  };
-
-  const updateRow = (rowId: string, patch: Partial<PaymentVoucherRow>) => {
-    setRows((prev) => {
-      const next = prev.map((r) => (r.id === rowId ? { ...r, ...patch } : r));
-      if (!editingPaymentId && next.every((r) => Boolean(r.supplierId))) {
-        return [...next, newVoucherRow()];
-      }
-      return next;
-    });
-  };
-
-  const handleRowSupplierSelect = (rowId: string, supplierId: string) => {
+  const handleSupplierSelect = (supplierId: string) => {
     const supp = suppliers.find((s) => s.id === supplierId);
-    const defaultAmt =
+    const due =
       supp && Number(supp.outstanding_amount || 0) > 0
-        ? Number(supp.outstanding_amount)
-        : 0;
-    updateRow(rowId, {
+        ? String(supp.outstanding_amount)
+        : "";
+    setForm((prev) => ({
+      ...prev,
       supplierId,
       purchaseBillId: "",
-      referenceNumber: "",
-      notes: defaultAmt > 0 ? "On-account balance payment" : "",
-      amount: defaultAmt,
-    });
-    if (supplierId) {
-      void ensureSupplierBillsLoaded(supplierId);
-      setActiveRowId(rowId);
-    }
+      billNo: "",
+      billDate: "",
+      amount: editingPaymentId ? prev.amount : due,
+    }));
+    void fetchSupplierBills(supplierId);
   };
 
-  const handleRowBillSelect = (
-    rowId: string,
-    supplierId: string,
-    billId: string
-  ) => {
-    const bills = billsBySupplier[supplierId] || [];
+  const handleBillDropdownSelect = (billId: string) => {
     if (!billId) {
-      const supp = suppliers.find((s) => s.id === supplierId);
-      updateRow(rowId, {
+      const supp = suppliers.find((s) => s.id === form.supplierId);
+      setForm((prev) => ({
+        ...prev,
         purchaseBillId: "",
-        referenceNumber: "",
-        notes: "On-account payment",
+        billNo: "",
+        billDate: "",
         amount:
-          supp && Number(supp.outstanding_amount || 0) > 0
-            ? Number(supp.outstanding_amount)
-            : 0,
-      });
+          !editingPaymentId && supp && Number(supp.outstanding_amount || 0) > 0
+            ? String(supp.outstanding_amount)
+            : prev.amount,
+      }));
       return;
     }
 
-    const bill = bills.find((b) => b.id === billId);
-    if (bill) {
-      const amt = bill.pendingAmount > 0 ? bill.pendingAmount : Number(bill.total_amount);
-      updateRow(rowId, {
-        purchaseBillId: bill.id,
-        referenceNumber: `Bill #${bill.bill_number}`,
-        notes: `Settlement for Bill #${bill.bill_number}`,
-        amount: amt,
-      });
-    }
+    const bill = supplierBills.find((b) => b.id === billId);
+    if (!bill) return;
+    const amt = bill.pendingAmount > 0 ? bill.pendingAmount : Number(bill.total_amount);
+    setForm((prev) => ({
+      ...prev,
+      purchaseBillId: bill.id,
+      billNo: bill.bill_number,
+      billDate: bill.invoice_date ? String(bill.invoice_date).slice(0, 10) : "",
+      amount: String(amt),
+    }));
   };
 
-  const loadPaymentIntoVoucher = async (payment: PaymentWithSupplier) => {
+  const handleModeChange = (mode: PaymentMode) => {
+    setForm((prev) => {
+      const wasDefaultCash = prev.instrumentNo === "Cash" || prev.instrumentNo === "";
+      return {
+        ...prev,
+        paymentMethod: mode,
+        instrumentNo:
+          mode === "cash"
+            ? wasDefaultCash || prev.instrumentNo === "UPI" || prev.instrumentNo === "NEFT"
+              ? "Cash"
+              : prev.instrumentNo
+            : prev.instrumentNo === "Cash"
+            ? ""
+            : prev.instrumentNo,
+      };
+    });
+  };
+
+  const loadPaymentIntoForm = async (payment: PaymentWithSupplier) => {
+    const parsed = parseSupplierReceiptMeta(payment);
+    const mode: PaymentMode =
+      payment.payment_method === "cash" ||
+      payment.payment_method === "cheque" ||
+      payment.payment_method === "upi" ||
+      payment.payment_method === "bank_transfer"
+        ? payment.payment_method
+        : "cash";
+
     setEditingPaymentId(payment.id);
-    setEditingRefLabel(
-      payment.reference_number || payment.suppliers?.name || payment.id.slice(0, 8)
-    );
-    setVoucherDate(
-      payment.payment_date
-        ? String(payment.payment_date).slice(0, 10)
-        : new Date().toISOString().slice(0, 10)
-    );
-    const mode = payment.payment_method;
-    setAccountMode(
-      mode === "cash" ||
-        mode === "upi" ||
-        mode === "bank_transfer" ||
-        mode === "cheque"
-        ? mode
-        : "cash"
-    );
-    setVoucherNarration("");
+    setEditingOriginalAmount(Number(payment.amount) || 0);
+    setEditingOriginalSupplierId(payment.supplier_id);
 
-    const loadedRow: PaymentVoucherRow = {
-      id: `payrow-edit-${payment.id}`,
+    setForm({
       supplierId: payment.supplier_id,
+      receiptNo: parsed.receiptNo,
+      paymentDate: payment.payment_date
+        ? String(payment.payment_date).slice(0, 10)
+        : new Date().toISOString().slice(0, 10),
+      paidBy: parsed.paidBy || defaultStoreName,
+      amount: String(Number(payment.amount) || 0),
+      paymentMethod: mode,
+      instrumentNo: parsed.instrumentNo || (mode === "cash" ? "Cash" : ""),
       purchaseBillId: payment.purchase_bill_id || "",
-      referenceNumber: payment.reference_number || "",
-      notes: payment.notes || "",
-      amount: Number(payment.amount) || 0,
-    };
-    setRows([loadedRow]);
-    setActiveRowId(loadedRow.id);
+      billNo: parsed.billNo,
+      billDate: parsed.billDate,
+      remarks: parsed.remarks,
+    });
+
     setShowEditLookupModal(false);
+    await fetchSupplierBills(payment.supplier_id);
 
-    if (payment.supplier_id) {
-      await ensureSupplierBillsLoaded(payment.supplier_id);
-    }
+    toast.success(
+      `Loaded Receipt ${parsed.receiptNo ? `#${parsed.receiptNo} ` : ""}(${
+        payment.suppliers?.name || "Supplier"
+      }) for editing`
+    );
 
-    toast.success(`Loaded Payment Voucher (${payment.suppliers?.name || "Supplier"}) into Tally Grid`);
     setTimeout(() => {
-      voucherRef.current?.scrollIntoView({ behavior: "smooth" });
-      focusCell(`pay-amt-${loadedRow.id}`);
+      formCardRef.current?.scrollIntoView({ behavior: "smooth" });
+      amountInputRef.current?.focus();
+      amountInputRef.current?.select();
     }, 80);
   };
 
@@ -289,7 +313,7 @@ export default function SupplierPaymentsPage() {
     if (e) e.preventDefault();
     const q = editLookupQuery.trim().toLowerCase();
     if (!q) {
-      setEditLookupError("Enter supplier name, bill #, reference #, or amount.");
+      setEditLookupError("Enter receipt #, bill #, supplier name, or amount.");
       return;
     }
 
@@ -300,11 +324,11 @@ export default function SupplierPaymentsPage() {
 
     if (matches.length === 0) {
       setEditLookupMatches([]);
-      setEditLookupError(`No payment voucher matched "${editLookupQuery.trim()}".`);
+      setEditLookupError(`No payment receipt matched "${editLookupQuery.trim()}".`);
       return;
     }
     if (matches.length === 1) {
-      void loadPaymentIntoVoucher(matches[0]);
+      void loadPaymentIntoForm(matches[0]);
       return;
     }
     setEditLookupError("");
@@ -329,7 +353,7 @@ export default function SupplierPaymentsPage() {
           } else if (e.key === "Enter" && document.activeElement !== editLookupInputRef.current) {
             e.preventDefault();
             const chosen = editLookupMatches[editLookupIndex];
-            if (chosen) void loadPaymentIntoVoucher(chosen);
+            if (chosen) void loadPaymentIntoForm(chosen);
           }
         }
         return;
@@ -344,106 +368,146 @@ export default function SupplierPaymentsPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [showEditLookupModal, editLookupMatches, editLookupIndex, payments]);
 
-  const filledRows = rows.filter((r) => Boolean(r.supplierId) && Number(r.amount) > 0);
-  const voucherTotal = filledRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const numericAmount = Math.max(0, Number(form.amount) || 0);
+  const amountInWords = numberToIndianWords(numericAmount);
+  const selectedSupplier = suppliers.find((s) => s.id === form.supplierId);
+  const unpaidSupplierBills = supplierBills.filter((b) => !b.isFullySettled);
 
-  const handleSaveVoucher = async (andPrint = true) => {
-    if (filledRows.length === 0) {
-      toast.error("Select at least one supplier and enter payment amount > 0");
+  const currentSupplierDue = Number(selectedSupplier?.outstanding_amount ?? 0);
+  const effectiveBeforeEdit =
+    editingPaymentId && editingOriginalSupplierId === form.supplierId
+      ? currentSupplierDue + editingOriginalAmount
+      : currentSupplierDue;
+  const projectedBalanceAfter = Math.max(0, effectiveBeforeEdit - numericAmount);
+
+  // Build exact payment object shared between the Live Preview iframe and Printed Slip
+  const livePreviewPayment: SupplierReceiptPaymentInput = useMemo(() => {
+    const ref = serializeSupplierReceiptReference({
+      receiptNo: form.receiptNo,
+      billNo: form.billNo,
+    });
+    const notes = serializeSupplierReceiptNotes({
+      receiptNo: form.receiptNo,
+      paidBy: form.paidBy,
+      instrumentNo:
+        form.instrumentNo ||
+        (form.paymentMethod === "cash" ? "Cash" : form.paymentMethod.toUpperCase()),
+      billNo: form.billNo,
+      billDate: form.billDate,
+      remarks: form.remarks,
+    });
+    return {
+      amount: numericAmount,
+      payment_method: form.paymentMethod,
+      payment_date: form.paymentDate,
+      reference_number: ref,
+      notes,
+      purchase_bill_id: form.purchaseBillId || null,
+    };
+  }, [form, numericAmount]);
+
+  const liveSlipHtml = useMemo(() => {
+    return generatePhysicalSupplierReceiptSlipDocument(
+      livePreviewPayment,
+      selectedSupplier ?? {
+        name: "SUPPLIER / AGENCY NAME",
+        address: "Supplier address will appear here",
+        mobile: "",
+        outstanding_amount: 0,
+      }
+    );
+  }, [livePreviewPayment, selectedSupplier]);
+
+  const handleSavePayment = async (
+    printMode: "none" | "slip" | "voucher" | "both"
+  ) => {
+    if (!form.supplierId) {
+      toast.error("Please select the Supplier / Agency");
+      return;
+    }
+    if (numericAmount <= 0) {
+      toast.error("Please enter payment amount (Rs.) greater than 0");
+      amountInputRef.current?.focus();
       return;
     }
 
+    const referenceNumber = serializeSupplierReceiptReference({
+      receiptNo: form.receiptNo,
+      billNo: form.billNo,
+    });
+    const structuredNotes = serializeSupplierReceiptNotes({
+      receiptNo: form.receiptNo,
+      paidBy: form.paidBy,
+      instrumentNo:
+        form.instrumentNo ||
+        (form.paymentMethod === "cash" ? "Cash" : form.paymentMethod.toUpperCase()),
+      billNo: form.billNo,
+      billDate: form.billDate,
+      remarks: form.remarks,
+    });
+
     setSaving(true);
     try {
+      let savedPayment: SupplierPayment;
       if (editingPaymentId) {
-        const row = filledRows[0];
-        const suppBills = billsBySupplier[row.supplierId] || [];
-        const matchedBill = suppBills.find((b) => b.id === row.purchaseBillId);
-        const targetSupplier = suppliers.find((s) => s.id === row.supplierId);
-
-        const updated = await supplierService.updatePayment({
+        savedPayment = await supplierService.updatePayment({
           paymentId: editingPaymentId,
-          supplierId: row.supplierId,
-          amount: row.amount,
-          paymentMethod: accountMode,
-          paymentDate: voucherDate,
-          referenceNumber:
-            row.referenceNumber.trim() ||
-            (matchedBill ? `Bill #${matchedBill.bill_number}` : null),
-          notes:
-            row.notes.trim() ||
-            voucherNarration.trim() ||
-            (matchedBill ? `Settlement for Bill #${matchedBill.bill_number}` : null),
-          purchaseBillId: row.purchaseBillId || null,
+          supplierId: form.supplierId,
+          amount: numericAmount,
+          paymentMethod: form.paymentMethod,
+          paymentDate: form.paymentDate,
+          referenceNumber,
+          notes: structuredNotes,
+          purchaseBillId: form.purchaseBillId || null,
         });
-
-        toast.success(`Payment voucher updated (${formatPrice(row.amount)}) — supplier balance synced!`);
-        if (andPrint && targetSupplier) {
-          printSupplierPaymentReceipt(updated, targetSupplier);
-        }
-        if (targetSupplier) {
-          setLastReceipt({
-            payment: updated as PaymentWithSupplier,
-            supplier: targetSupplier,
-          });
-        }
+        toast.success(`Payment Receipt updated (${formatPrice(numericAmount)})`);
       } else {
-        let lastCreated: PaymentWithSupplier | null = null;
-        let lastSupp: SupplierWithStats | undefined;
-
-        for (const row of filledRows) {
-          const suppBills = billsBySupplier[row.supplierId] || [];
-          const matchedBill = suppBills.find((b) => b.id === row.purchaseBillId);
-          const created = await supplierService.recordPayment({
-            supplierId: row.supplierId,
-            amount: row.amount,
-            paymentMethod: accountMode,
-            paymentDate: voucherDate,
-            referenceNumber:
-              row.referenceNumber.trim() ||
-              (matchedBill ? `Bill #${matchedBill.bill_number}` : undefined),
-            notes:
-              row.notes.trim() ||
-              voucherNarration.trim() ||
-              (matchedBill ? `Settlement for Bill #${matchedBill.bill_number}` : undefined),
-            purchaseBillId: row.purchaseBillId || undefined,
-          });
-          lastCreated = created as PaymentWithSupplier;
-          lastSupp = suppliers.find((s) => s.id === row.supplierId);
-        }
-
-        toast.success(
-          `Saved ${filledRows.length} payment ${
-            filledRows.length === 1 ? "entry" : "entries"
-          } (${formatPrice(voucherTotal)})`
-        );
-
-        if (andPrint && lastCreated && lastSupp) {
-          printSupplierPaymentReceipt(lastCreated, lastSupp);
-        }
-        if (lastCreated && lastSupp) {
-          setLastReceipt({
-            payment: lastCreated,
-            supplier: lastSupp,
-          });
-        }
+        savedPayment = await supplierService.recordPayment({
+          supplierId: form.supplierId,
+          amount: numericAmount,
+          paymentMethod: form.paymentMethod,
+          paymentDate: form.paymentDate,
+          referenceNumber: referenceNumber || undefined,
+          notes: structuredNotes || undefined,
+          purchaseBillId: form.purchaseBillId || undefined,
+        });
+        toast.success(`Saved Payment Receipt of ${formatPrice(numericAmount)}`);
       }
 
-      setBillsBySupplier({});
-      resetVoucher();
+      if (selectedSupplier) {
+        if (printMode === "slip") {
+          printPhysicalSupplierReceiptSlip(savedPayment, selectedSupplier);
+        } else if (printMode === "voucher") {
+          printSupplierPaymentReceipt(
+            savedPayment,
+            selectedSupplier,
+            projectedBalanceAfter
+          );
+        } else if (printMode === "both") {
+          printSupplierPaymentBothReceipts(
+            savedPayment,
+            selectedSupplier,
+            projectedBalanceAfter
+          );
+        }
+
+        setLastReceipt({
+          payment: savedPayment as PaymentWithSupplier,
+          supplier: selectedSupplier,
+        });
+      }
+
+      resetForm();
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save payment voucher");
+      toast.error(err instanceof Error ? err.message : "Failed to save payment receipt");
     } finally {
       setSaving(false);
     }
   };
 
   const handleDeletePayment = async (paymentId?: string, amount?: number) => {
-    if (!paymentId) {
-      toast.error("Payment ID not found");
-      return;
-    }
+    if (!paymentId) return;
     if (
       !confirm(
         `Delete this payment receipt of ${formatPrice(amount || 0)}?\n\nThis will restore ${formatPrice(
@@ -457,24 +521,12 @@ export default function SupplierPaymentsPage() {
       await supplierService.deletePayment(paymentId);
       toast.success("Payment receipt deleted and supplier balance restored");
       if (lastReceipt?.payment?.id === paymentId) setLastReceipt(null);
-      if (editingPaymentId === paymentId) resetVoucher();
-      setBillsBySupplier({});
+      if (editingPaymentId === paymentId) resetForm();
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete payment receipt");
+      toast.error(err instanceof Error ? err.message : "Failed to delete receipt");
     }
   };
-
-  const activeRow =
-    rows.find((r) => r.id === activeRowId) ||
-    rows.find((r) => Boolean(r.supplierId)) ||
-    null;
-  const activeSupplier = activeRow
-    ? suppliers.find((s) => s.id === activeRow.supplierId)
-    : undefined;
-  const activeSupplierBills = activeRow?.supplierId
-    ? (billsBySupplier[activeRow.supplierId] || []).filter((b) => !b.isFullySettled)
-    : [];
 
   const filteredPayments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -504,32 +556,35 @@ export default function SupplierPaymentsPage() {
       return;
     }
     printSystematicDocument({
-      docTitle: "SUPPLIER PAYMENTS DISBURSEMENT REGISTER",
+      docTitle: "SUPPLIER PAYMENTS RECEIPT REGISTER",
       docBadge: "ACCOUNTS PAYMENT AUDIT",
       docNumber: `SUPP-PAY-${new Date().toISOString().slice(0, 10)}`,
       metadata: [
-        { label: "Payments Count", value: filteredPayments.length },
-        { label: "Total Disbursed", value: formatPrice(totalFilteredPaid) },
+        { label: "Total Receipts", value: filteredPayments.length },
+        { label: "Total Paid", value: formatPrice(totalFilteredPaid) },
         { label: "Remaining Payables", value: formatPrice(totalOutstanding) },
       ],
       columns: [
-        { header: "Date", width: "14%" },
-        { header: "Supplier / Vendor", width: "26%" },
-        { header: "Mode", width: "14%", align: "center" },
-        { header: "Reference #", width: "20%" },
-        { header: "Notes", width: "12%" },
-        { header: "Amount", width: "14%", align: "right" },
+        { header: "Date", width: "13%" },
+        { header: "Supplier / Agency", width: "24%" },
+        { header: "Receipt #", width: "12%" },
+        { header: "Bill #", width: "14%" },
+        { header: "Cash / Chq No.", width: "21%" },
+        { header: "Amount", width: "16%", align: "right" },
       ],
-      rows: filteredPayments.map((p) => ({
-        cells: [
-          formatDate(p.payment_date),
-          p.suppliers?.name || "Supplier",
-          (p.payment_method || "cash").toUpperCase(),
-          p.reference_number || "—",
-          p.notes || "—",
-          formatPrice(p.amount),
-        ],
-      })),
+      rows: filteredPayments.map((p) => {
+        const meta = parseSupplierReceiptMeta(p);
+        return {
+          cells: [
+            formatDateOnly(p.payment_date),
+            p.suppliers?.name || "Supplier",
+            meta.receiptNo || "—",
+            meta.billNo || "On Account",
+            meta.instrumentNo || (p.payment_method || "cash").toUpperCase(),
+            formatPrice(p.amount),
+          ],
+        };
+      }),
       summaryRows: [
         {
           label: "Total Payments Disbursed",
@@ -547,18 +602,18 @@ export default function SupplierPaymentsPage() {
   };
 
   return (
-    <div className="space-y-5 pb-12">
-      {/* Top Page Title Bar */}
+    <div className="space-y-6 pb-12">
+      {/* Top Page Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="admin-page-title">Supplier Payments</h1>
-            <span className="rounded bg-[#1a365d] px-2 py-0.5 font-mono text-[11px] font-bold text-amber-300">
-              F5 : PAYMENT VOUCHER
+            <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-800">
+              Receipt Voucher
             </span>
           </div>
-          <p className="mt-1 text-xs sm:text-sm text-gray-600">
-            Tally-style payment entry grid — settle bills or pay on account, and edit existing vouchers in tab
+          <p className="mt-1 text-sm text-gray-600">
+            Record one supplier payment receipt at a time with clean fields, identical live slip preview &amp; printable formats for both receipts
           </p>
         </div>
 
@@ -576,7 +631,7 @@ export default function SupplierPaymentsPage() {
             className="gap-1.5 font-bold"
           >
             <FileEdit className="h-4 w-4 text-amber-600" />
-            <span>Edit Payment (Alt+G)</span>
+            <span>Edit Receipt (Alt+G)</span>
           </Button>
           {filteredPayments.length > 0 && (
             <Button
@@ -592,452 +647,510 @@ export default function SupplierPaymentsPage() {
         </div>
       </div>
 
-      {/* KPI Summary Strip */}
+      {/* KPI Strip */}
       <div className="grid gap-3 sm:grid-cols-3">
-        <div className="admin-card p-3.5 flex items-center justify-between">
+        <div className="admin-card p-4 flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-bold uppercase text-slate-500">Total Payables Due</p>
-            <p className="mt-0.5 text-lg font-black text-amber-700 font-mono">
+            <p className="text-xs font-bold uppercase text-slate-500">Total Payables Due</p>
+            <p className="mt-1 text-xl font-black text-amber-700 font-mono">
               {formatPrice(totalOutstanding)}
             </p>
           </div>
-          <Wallet className="h-6 w-6 text-amber-500/80" />
+          <Wallet className="h-7 w-7 text-amber-500/80" />
         </div>
-        <div className="admin-card p-3.5 flex items-center justify-between">
+        <div className="admin-card p-4 flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-bold uppercase text-slate-500">Suppliers With Dues</p>
-            <p className="mt-0.5 text-lg font-black text-slate-900">
+            <p className="text-xs font-bold uppercase text-slate-500">Suppliers With Dues</p>
+            <p className="mt-1 text-xl font-black text-slate-900">
               {dueSuppliersCount}{" "}
               <span className="text-xs font-medium text-slate-500">of {suppliers.length}</span>
             </p>
           </div>
-          <Building2 className="h-6 w-6 text-blue-500/80" />
+          <Building2 className="h-7 w-7 text-blue-500/80" />
         </div>
-        <div className="admin-card p-3.5 flex items-center justify-between">
+        <div className="admin-card p-4 flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-bold uppercase text-slate-500">Recorded Payments Shown</p>
-            <p className="mt-0.5 text-lg font-black text-emerald-700 font-mono">
+            <p className="text-xs font-bold uppercase text-slate-500">Total Recorded Payments</p>
+            <p className="mt-1 text-xl font-black text-emerald-700 font-mono">
               {formatPrice(totalFilteredPaid)}
             </p>
           </div>
-          <Banknote className="h-6 w-6 text-emerald-500/80" />
+          <Banknote className="h-7 w-7 text-emerald-500/80" />
         </div>
       </div>
 
-      {/* TALLY F5 PAYMENT VOUCHER GRID */}
-      <div
-        ref={voucherRef}
-        className="flex flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#fffef7] shadow-md"
-      >
-        {/* Tally Top Dark Title Ribbon */}
-        <header className="flex flex-wrap items-center justify-between gap-2 bg-[#1a365d] px-4 py-2 text-white">
-          <div className="flex items-center gap-2.5">
-            <span className="rounded bg-amber-400 px-2 py-0.5 font-mono text-xs font-black text-slate-950">
-              Payment (F5)
-            </span>
-            <h2 className="text-sm sm:text-base font-bold tracking-wide">
-              {editingPaymentId
-                ? `Edit Payment Voucher (${editingRefLabel || ""})`
-                : "Supplier Payment Voucher Grid"}
-            </h2>
-            {editingPaymentId && (
-              <span className="rounded bg-emerald-400 px-2 py-0.5 text-[10px] font-black text-slate-950">
-                EDITING IN TAB
-              </span>
-            )}
+      {/* MAIN 2-COLUMN WORKSPACE: ROOMY CLEAN RECEIPT ENTRY FORM (LEFT) + IDENTICAL LIVE PRINTABLE RECEIPT SLIP PREVIEW (RIGHT) */}
+      <div ref={formCardRef} className="grid gap-6 xl:grid-cols-12 items-start">
+        {/* LEFT: Clean Roomy Receipt Entry Card */}
+        <div className="xl:col-span-7 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-white ${
+              editingPaymentId ? "bg-amber-700" : "bg-[#1a365d]"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Receipt className="h-5 w-5 text-amber-300 shrink-0" />
+              <div>
+                <h2 className="text-sm sm:text-base font-bold">
+                  {editingPaymentId
+                    ? `Edit Supplier Receipt ${form.receiptNo ? `#${form.receiptNo}` : ""}`
+                    : "Record Supplier Payment Receipt"}
+                </h2>
+                <p className="text-[11px] text-white/80">
+                  Enter details matching your physical supplier payment slip
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {lastReceipt && !editingPaymentId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    printSupplierPaymentBothReceipts(
+                      lastReceipt.payment,
+                      lastReceipt.supplier
+                    )
+                  }
+                  className="h-8 border-emerald-300/50 bg-emerald-950/40 text-xs font-semibold text-emerald-100 hover:bg-emerald-800 hover:text-white gap-1"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Print Last (Both)</span>
+                </Button>
+              )}
+              {(editingPaymentId || form.supplierId || form.amount || form.receiptNo) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={resetForm}
+                  className="h-8 border-white/30 bg-white/10 text-xs font-semibold text-white hover:bg-white/20 gap-1"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{editingPaymentId ? "Cancel Edit" : "Clear"}</span>
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {lastReceipt && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  printSupplierPaymentReceipt(lastReceipt.payment, lastReceipt.supplier)
-                }
-                className="h-7 text-xs border-emerald-400/60 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-800 hover:text-white gap-1"
-              >
-                <Printer className="h-3 w-3" />
-                <span>Reprint Last ({formatPrice(lastReceipt.payment.amount)})</span>
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={openEditLookup}
-              className="h-7 text-xs border-slate-500 bg-slate-800/80 text-slate-200 hover:bg-slate-700 hover:text-white"
-            >
-              <FileEdit className="mr-1 h-3.5 w-3.5 text-amber-300" />
-              Edit Voucher (Alt+G)
-            </Button>
-            {editingPaymentId && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={resetVoucher}
-                className="h-7 text-xs border-rose-400 bg-rose-700 text-white hover:bg-rose-800"
-              >
-                <X className="mr-1 h-3.5 w-3.5" />
-                Cancel Edit
-              </Button>
-            )}
-          </div>
-        </header>
+          <div className="p-5 sm:p-6 space-y-5">
+            {/* Section 1: Agency + Receipt No + Receipt Date */}
+            <div className="grid gap-4 sm:grid-cols-12">
+              <div className="sm:col-span-6">
+                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Building2 className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Supplier / Agency Name *</span>
+                </label>
+                <select
+                  value={form.supplierId}
+                  onChange={(e) => handleSupplierSelect(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  required
+                >
+                  <option value="">Choose supplier / agency...</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}{" "}
+                      {Number(s.outstanding_amount || 0) > 0
+                        ? `(Due: ${formatPrice(s.outstanding_amount)})`
+                        : "(Settled)"}
+                    </option>
+                  ))}
+                </select>
+                {selectedSupplier && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                    {selectedSupplier.mobile && <span>Mob: {selectedSupplier.mobile}</span>}
+                    <span className="font-bold text-amber-700">
+                      Current Due: {formatPrice(currentSupplierDue)}
+                    </span>
+                  </div>
+                )}
+              </div>
 
-        {/* Tally Voucher Header Controls (Account Credit + Date + Voucher Info) */}
-        <div className="grid gap-3 border-b border-amber-200/80 bg-[#f6f1d9] px-4 py-2.5 sm:grid-cols-12 items-center text-xs">
-          <div className="sm:col-span-5 flex items-center gap-2">
-            <span className="font-bold text-slate-700 shrink-0 w-24">Account (Cr):</span>
-            <select
-              value={accountMode}
-              onChange={(e) =>
-                setAccountMode(
-                  e.target.value as "cash" | "upi" | "bank_transfer" | "cheque"
-                )
-              }
-              className="h-8 flex-1 rounded border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-900 focus:border-[#1a365d] focus:outline-none"
-            >
-              <option value="cash">Cash-in-Hand (Cash)</option>
-              <option value="upi">UPI / Bank QR</option>
-              <option value="bank_transfer">Bank Account (NEFT / IMPS / RTGS)</option>
-              <option value="cheque">Bank Cheque Issue</option>
-            </select>
-          </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Hash className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Receipt No.</span>
+                </label>
+                <input
+                  type="text"
+                  value={form.receiptNo}
+                  onChange={(e) => setForm({ ...form, receiptNo: e.target.value })}
+                  placeholder="e.g. 4184"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm font-bold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
 
-          <div className="sm:col-span-4 flex items-center gap-2">
-            <span className="font-bold text-slate-700 shrink-0">Payment Date:</span>
-            <input
-              type="date"
-              value={voucherDate}
-              onChange={(e) => setVoucherDate(e.target.value)}
-              className="h-8 rounded border border-amber-300 bg-white px-2 font-mono text-xs font-bold text-slate-900 focus:border-[#1a365d] focus:outline-none"
-            />
-          </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Calendar className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Receipt Date *</span>
+                </label>
+                <input
+                  type="date"
+                  value={form.paymentDate}
+                  onChange={(e) => setForm({ ...form, paymentDate: e.target.value })}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+            </div>
 
-          <div className="sm:col-span-3 flex items-center justify-end gap-2 text-[11px] font-bold text-[#1a365d]">
-            <span>Voucher Mode:</span>
-            <span className="rounded border border-[#1a365d]/30 bg-white px-2 py-0.5 font-mono">
-              {editingPaymentId ? "Alter Voucher" : "Single / Multi Entry"}
-            </span>
-          </div>
-        </div>
+            {/* Section 2: Received With Thanks From + Amount Rs. + Mode */}
+            <div className="grid gap-4 sm:grid-cols-12 items-start">
+              <div className="sm:col-span-5">
+                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Received With Thanks From</span>
+                </label>
+                <input
+                  type="text"
+                  value={form.paidBy}
+                  onChange={(e) => setForm({ ...form, paidBy: e.target.value })}
+                  placeholder="e.g. Odhavram General Store"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
 
-        {/* Tally Particulars Grid */}
-        <div className="overflow-x-auto bg-white">
-          <table className="w-full min-w-[920px] border-collapse text-xs">
-            <thead>
-              <tr className="border-b-2 border-[#1a365d] bg-[#edf2f7] text-[11px] font-extrabold uppercase tracking-wider text-[#1a365d]">
-                <th className="w-9 border-r border-slate-300 px-2 py-2 text-center">#</th>
-                <th className="min-w-[230px] border-r border-slate-300 px-2 py-2 text-left">
-                  Particulars — Supplier / Party (Dr)
-                </th>
-                <th className="w-28 border-r border-slate-300 px-2 py-2 text-right">
-                  Cur Bal (Due)
-                </th>
-                <th className="min-w-[210px] border-r border-slate-300 px-2 py-2 text-left">
-                  Agst Ref (Purchase Bill / On Account)
-                </th>
-                <th className="w-40 border-r border-slate-300 px-2 py-2 text-left">
-                  Ref # (UTR / Chq)
-                </th>
-                <th className="w-44 border-r border-slate-300 px-2 py-2 text-left">
-                  Remarks / Narration
-                </th>
-                <th className="w-36 border-r border-slate-300 px-2 py-2 text-right bg-emerald-50/70">
-                  Amount (₹)
-                </th>
-                <th className="w-9 px-1 py-2 text-center"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, idx) => {
-                const supp = suppliers.find((s) => s.id === row.supplierId);
-                const suppBills = billsBySupplier[row.supplierId] || [];
-                const isLoadingSuppBills = Boolean(loadingBillsMap[row.supplierId]);
-                const curBal = Number(supp?.outstanding_amount ?? 0);
-
-                return (
-                  <tr
-                    key={row.id}
-                    onClick={() => setActiveRowId(row.id)}
-                    className={`border-b border-slate-200 transition-colors ${
-                      activeRowId === row.id
-                        ? "bg-amber-50/60"
-                        : idx % 2 === 1
-                        ? "bg-slate-50/40"
-                        : "bg-white"
-                    }`}
-                  >
-                    <td className="border-r border-slate-200 px-2 py-1 text-center font-mono text-slate-400">
-                      {idx + 1}
-                    </td>
-
-                    <td className="border-r border-slate-200 px-1 py-0.5">
-                      <select
-                        value={row.supplierId}
-                        onFocus={() => setActiveRowId(row.id)}
-                        onChange={(e) => handleRowSupplierSelect(row.id, e.target.value)}
-                        className="h-8 w-full border-0 bg-transparent px-1 text-xs sm:text-sm font-semibold text-slate-900 focus:bg-amber-50 focus:outline-none"
+              <div className="sm:col-span-4">
+                <label className="mb-1.5 block text-xs font-bold text-emerald-800">
+                  Amount Paid — Rs. (₹) *
+                </label>
+                <input
+                  ref={amountInputRef}
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={form.amount}
+                  onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                  placeholder="4496"
+                  className="h-11 w-full rounded-xl border-2 border-emerald-500 bg-emerald-50/60 px-3 font-mono text-lg font-black text-emerald-950 focus:border-emerald-700 focus:bg-white focus:outline-none"
+                />
+                {selectedSupplier && currentSupplierDue > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          amount: String(effectiveBeforeEdit),
+                        }))
+                      }
+                      className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-200 cursor-pointer"
+                    >
+                      Full Due ({formatPrice(effectiveBeforeEdit)})
+                    </button>
+                    {effectiveBeforeEdit > 20 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            amount: String(Math.round((effectiveBeforeEdit / 2) * 100) / 100),
+                          }))
+                        }
+                        className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
                       >
-                        <option value="">Select Supplier Ledger...</option>
-                        {suppliers.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                            {Number(s.outstanding_amount || 0) > 0
-                              ? ` (Due: ${formatPrice(s.outstanding_amount)})`
-                              : " (Settled)"}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
+                        50% ({formatPrice(Math.round((effectiveBeforeEdit / 2) * 100) / 100)})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
-                    <td className="border-r border-slate-200 px-2 py-1 text-right font-mono tabular-nums">
-                      {supp ? (
-                        <span
-                          className={
-                            curBal > 0 ? "font-bold text-amber-800" : "text-emerald-700 font-semibold"
-                          }
-                        >
-                          {formatPrice(curBal)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
-                    </td>
+              <div className="sm:col-span-3">
+                <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                  Payment Mode
+                </label>
+                <select
+                  value={form.paymentMethod}
+                  onChange={(e) => handleModeChange(e.target.value as PaymentMode)}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-sm font-semibold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                >
+                  <option value="cash">Cash</option>
+                  <option value="cheque">Cheque</option>
+                  <option value="upi">UPI / QR</option>
+                  <option value="bank_transfer">Bank / NEFT</option>
+                </select>
+              </div>
+            </div>
 
-                    <td className="border-r border-slate-200 px-1 py-0.5">
-                      <select
-                        value={row.purchaseBillId}
-                        disabled={!row.supplierId || isLoadingSuppBills}
-                        onFocus={() => setActiveRowId(row.id)}
-                        onChange={(e) =>
-                          handleRowBillSelect(row.id, row.supplierId, e.target.value)
-                        }
-                        className="h-8 w-full border-0 bg-transparent px-1 text-xs text-slate-800 focus:bg-amber-50 focus:outline-none disabled:text-slate-400"
-                      >
-                        <option value="">
-                          {isLoadingSuppBills ? "Loading bills..." : "On Account (General Due)"}
-                        </option>
-                        {suppBills.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            Agst #{b.bill_number} ({formatDate(b.invoice_date)}) — Due:{" "}
-                            {formatPrice(b.pendingAmount)} {b.isFullySettled ? "✓" : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-
-                    <td className="border-r border-slate-200 px-0 py-0.5">
-                      <input
-                        id={`pay-ref-${row.id}`}
-                        type="text"
-                        value={row.referenceNumber}
-                        placeholder="Bill # / UTR / Cheque"
-                        onFocus={() => setActiveRowId(row.id)}
-                        onChange={(e) =>
-                          updateRow(row.id, { referenceNumber: e.target.value })
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            focusCell(`pay-amt-${row.id}`);
-                          }
-                        }}
-                        className={voucherCellClass("font-mono")}
-                      />
-                    </td>
-
-                    <td className="border-r border-slate-200 px-0 py-0.5">
-                      <input
-                        type="text"
-                        value={row.notes}
-                        placeholder="Remarks..."
-                        onFocus={() => setActiveRowId(row.id)}
-                        onChange={(e) => updateRow(row.id, { notes: e.target.value })}
-                        className={voucherCellClass()}
-                      />
-                    </td>
-
-                    <td className="border-r border-slate-200 px-0 py-0.5 bg-emerald-50/40">
-                      <input
-                        id={`pay-amt-${row.id}`}
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        value={row.amount || ""}
-                        placeholder="0.00"
-                        onFocus={() => setActiveRowId(row.id)}
-                        onChange={(e) =>
-                          updateRow(row.id, { amount: Math.max(0, Number(e.target.value) || 0) })
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            const nextRow = rows[idx + 1];
-                            if (nextRow) {
-                              setActiveRowId(nextRow.id);
-                            } else if (!editingPaymentId) {
-                              const created = newVoucherRow();
-                              setRows((prev) => [...prev, created]);
-                              setActiveRowId(created.id);
-                            }
-                          }
-                        }}
-                        className={voucherCellClass(
-                          "text-right font-mono font-black text-emerald-900 tabular-nums focus:bg-emerald-100"
-                        )}
-                      />
-                    </td>
-
-                    <td className="px-1 py-0.5 text-center">
-                      {rows.length > 1 && row.supplierId && !editingPaymentId ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRows((prev) => {
-                              const next = prev.filter((x) => x.id !== row.id);
-                              return next.length > 0 ? next : [newVoucherRow()];
-                            })
-                          }
-                          className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                          title="Remove row"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pending Bill Quick-Pick Chips for Active Supplier Row */}
-        {activeRow && activeSupplier && (
-          <div className="flex flex-wrap items-center gap-2 border-t border-amber-200 bg-amber-50/70 px-4 py-2 text-xs">
-            <span className="font-bold text-slate-700">
-              {activeSupplier.name} Quick Fill:
-            </span>
-            {Number(activeSupplier.outstanding_amount || 0) > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  updateRow(activeRow.id, {
-                    purchaseBillId: "",
-                    amount: Number(activeSupplier.outstanding_amount),
-                    notes: "Full outstanding balance settlement",
-                  })
-                }
-                className="rounded border border-emerald-300 bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-              >
-                Full Due ({formatPrice(activeSupplier.outstanding_amount)})
-              </button>
-            )}
-            {activeSupplierBills.slice(0, 5).map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() =>
-                  handleRowBillSelect(activeRow.id, activeSupplier.id, b.id)
-                }
-                className={`rounded border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
-                  activeRow.purchaseBillId === b.id
-                    ? "border-[#1a365d] bg-[#1a365d] text-white"
-                    : "border-amber-300 bg-white text-slate-800 hover:bg-amber-100"
-                }`}
-              >
-                #{b.bill_number} ({formatPrice(b.pendingAmount)})
-              </button>
-            ))}
-            {!editingPaymentId && (
-              <button
-                type="button"
-                onClick={() => {
-                  const created = newVoucherRow();
-                  setRows((prev) => [...prev, created]);
-                  setActiveRowId(created.id);
-                }}
-                className="ml-auto inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <Plus className="h-3 w-3" />
-                <span>Add Row</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Tally Narration & Totals Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-300 bg-[#f6f1d9] px-4 py-3">
-          <div className="flex-1 min-w-[240px] max-w-xl">
-            <label className="text-[11px] font-bold text-slate-700 block mb-0.5">
-              Voucher Narration
-            </label>
-            <input
-              type="text"
-              value={voucherNarration}
-              onChange={(e) => setVoucherNarration(e.target.value)}
-              placeholder="Being amount paid towards supplier purchase bill(s)..."
-              className="h-8 w-full rounded border border-amber-300 bg-white px-2.5 text-xs text-slate-800 focus:border-[#1a365d] focus:outline-none"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="text-right">
-              <span className="block text-[10px] font-bold uppercase text-slate-500">
-                Voucher Total ({filledRows.length}{" "}
-                {filledRows.length === 1 ? "entry" : "entries"})
+            {/* Live Rupees in Words Box */}
+            <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/50 px-3.5 py-2.5 text-xs">
+              <span className="font-bold uppercase tracking-wide text-indigo-800 mr-2">
+                Rupees:
               </span>
-              <span className="font-mono text-xl font-black text-[#1a365d]">
-                {formatPrice(voucherTotal)}
+              <span className="font-semibold italic text-slate-800">
+                {numericAmount > 0 ? amountInWords : "Enter Rs. amount above..."}
               </span>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              disabled={saving || filledRows.length === 0}
-              onClick={() => void handleSaveVoucher(false)}
-              className="h-9 border-slate-400 bg-white font-bold text-xs text-slate-800 hover:bg-slate-100 cursor-pointer"
-            >
-              {editingPaymentId ? "Update Only" : "Save Only"}
-            </Button>
+            {/* Section 3: Cash/Cheque No + Select Bill + Manual Bill No & Bill Date */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-4">
+              <div className="grid gap-4 sm:grid-cols-12">
+                <div className="sm:col-span-6">
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Cash / Cheque No. / UTR Reference
+                  </label>
+                  <input
+                    type="text"
+                    value={form.instrumentNo}
+                    onChange={(e) => setForm({ ...form, instrumentNo: e.target.value })}
+                    placeholder={
+                      form.paymentMethod === "cash"
+                        ? "Cash"
+                        : form.paymentMethod === "cheque"
+                        ? "e.g. Cheque #482190 (SBI)"
+                        : "e.g. UPI / UTR Ref #"
+                    }
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
 
-            <Button
-              type="button"
-              loading={saving}
-              disabled={saving || filledRows.length === 0}
-              onClick={() => void handleSaveVoucher(true)}
-              className={`h-9 font-extrabold text-xs gap-1.5 shadow-sm cursor-pointer ${
-                editingPaymentId
-                  ? "bg-amber-600 hover:bg-amber-700 text-white"
-                  : "bg-emerald-700 hover:bg-emerald-800 text-white"
-              }`}
-            >
-              <Receipt className="h-4 w-4" />
-              <span>
-                {editingPaymentId ? "Update & Print Receipt" : "Save & Print Receipt"}
-              </span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
+                <div className="sm:col-span-6">
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Link Purchase Bill (Optional)
+                  </label>
+                  <select
+                    value={form.purchaseBillId}
+                    disabled={!form.supplierId || loadingBills}
+                    onChange={(e) => handleBillDropdownSelect(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs sm:text-sm text-slate-800 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {loadingBills
+                        ? "Loading supplier bills..."
+                        : "On Account / Paper Bill Entry"}
+                    </option>
+                    {supplierBills.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        Bill #{b.bill_number} ({formatDateOnly(b.invoice_date)}) — Due:{" "}
+                        {formatPrice(b.pendingAmount)} {b.isFullySettled ? "✓ Paid" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-12">
+                <div className="sm:col-span-4">
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Bill No.
+                  </label>
+                  <input
+                    type="text"
+                    value={form.billNo}
+                    onChange={(e) => setForm({ ...form, billNo: e.target.value })}
+                    placeholder="Paper or system Bill #"
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-4">
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Bill Date
+                  </label>
+                  <input
+                    type="date"
+                    value={form.billDate}
+                    onChange={(e) => setForm({ ...form, billDate: e.target.value })}
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-4">
+                  <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                    Collector / Remarks
+                  </label>
+                  <input
+                    type="text"
+                    value={form.remarks}
+                    onChange={(e) => setForm({ ...form, remarks: e.target.value })}
+                    placeholder="Collector sign / note"
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {unpaidSupplierBills.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/80">
+                  <span className="text-[11px] font-bold text-slate-500 mr-1">
+                    Unpaid Bills:
+                  </span>
+                  {unpaidSupplierBills.slice(0, 6).map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => handleBillDropdownSelect(b.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                        form.purchaseBillId === b.id
+                          ? "border-indigo-600 bg-indigo-600 text-white"
+                          : "border-slate-300 bg-white text-slate-700 hover:border-indigo-400 hover:bg-indigo-50"
+                      }`}
+                    >
+                      #{b.bill_number} · {formatPrice(b.pendingAmount)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Footer Balance Preview & Save + Dual Receipt Print Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
+              <div className="text-xs space-y-0.5">
+                {selectedSupplier ? (
+                  <>
+                    <div className="text-slate-500">
+                      Balance before:{" "}
+                      <strong className="text-slate-800">
+                        {formatPrice(effectiveBeforeEdit)}
+                      </strong>
+                    </div>
+                    <div className="text-sm font-bold text-slate-900">
+                      Remaining due after payment:{" "}
+                      <span
+                        className={
+                          projectedBalanceAfter > 0
+                            ? "text-amber-700 font-mono"
+                            : "text-emerald-700 font-mono"
+                        }
+                      >
+                        {formatPrice(projectedBalanceAfter)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <span className="text-slate-400">
+                    Select a supplier to see live balance impact
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => void handleSavePayment("none")}
+                  className="h-10 px-3.5 text-xs font-bold cursor-pointer"
+                >
+                  {editingPaymentId ? "Update Only" : "Save Only"}
+                </Button>
+                <Button
+                  type="button"
+                  loading={saving}
+                  disabled={saving}
+                  onClick={() => void handleSavePayment("slip")}
+                  className="h-10 px-4 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold gap-1.5 cursor-pointer"
+                >
+                  <Receipt className="h-3.5 w-3.5" />
+                  <span>{editingPaymentId ? "Update & Print Slip" : "Save & Print Slip"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  loading={saving}
+                  disabled={saving}
+                  onClick={() => void handleSavePayment("both")}
+                  className={`h-10 px-4 text-xs font-extrabold gap-1.5 shadow-sm cursor-pointer ${
+                    editingPaymentId
+                      ? "bg-amber-600 hover:bg-amber-700 text-white"
+                      : "bg-emerald-700 hover:bg-emerald-800 text-white"
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{editingPaymentId ? "Update & Print Both" : "Save & Print Both"}</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT: 100% Identical Live Printable Receipt Preview + Print Both Options */}
+        <div className="xl:col-span-5">
+          <div className="rounded-2xl border border-slate-200 bg-slate-100/90 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-700 block">
+                  Live Physical Receipt Card Preview
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Matches printed Receipt Slip &bull; Print Slip, Voucher, or Both
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!selectedSupplier}
+                  onClick={() =>
+                    printPhysicalSupplierReceiptSlip(livePreviewPayment, selectedSupplier)
+                  }
+                  className="h-8 bg-white border-indigo-300 text-indigo-800 hover:bg-indigo-50 text-[11px] font-bold gap-1 cursor-pointer"
+                >
+                  <Receipt className="h-3.5 w-3.5" />
+                  <span>Print Slip</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!selectedSupplier}
+                  onClick={() =>
+                    printSupplierPaymentReceipt(
+                      livePreviewPayment,
+                      selectedSupplier,
+                      projectedBalanceAfter
+                    )
+                  }
+                  className="h-8 bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50 text-[11px] font-bold gap-1 cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Print Voucher</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!selectedSupplier}
+                  onClick={() =>
+                    printSupplierPaymentBothReceipts(
+                      livePreviewPayment,
+                      selectedSupplier,
+                      projectedBalanceAfter
+                    )
+                  }
+                  className="h-8 bg-[#1a365d] hover:bg-slate-800 text-white text-[11px] font-bold gap-1 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Print Both</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-slate-300 bg-white shadow-md">
+              <iframe
+                title="Live Supplier Payment Receipt Preview"
+                srcDoc={liveSlipHtml}
+                sandbox=""
+                className="h-[345px] w-full border-0 bg-white"
+              />
+            </div>
           </div>
         </div>
       </div>
 
-      {/* PAYMENT HISTORY & RECEIPTS REGISTER */}
-      <div className="admin-card p-4 space-y-4">
+      {/* RECORDED SUPPLIER PAYMENT RECEIPTS TABLE */}
+      <div className="admin-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-bold text-slate-900">
-            Payment Vouchers &amp; Receipts ({filteredPayments.length})
+            Recorded Supplier Payment Receipts ({filteredPayments.length})
           </h3>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={filterSupplierId}
               onChange={(e) => setFilterSupplierId(e.target.value)}
-              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none"
+              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-indigo-600 focus:outline-none"
             >
               <option value="">All Suppliers</option>
               {suppliers.map((s) => (
@@ -1052,8 +1165,8 @@ export default function SupplierPaymentsPage() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search ref # / mode / supplier..."
-                className="h-9 w-56 rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 text-xs focus:border-emerald-600 focus:outline-none"
+                placeholder="Search receipt #, bill #, supplier..."
+                className="h-9 w-60 rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 text-xs focus:border-indigo-600 focus:outline-none"
               />
             </div>
           </div>
@@ -1063,49 +1176,81 @@ export default function SupplierPaymentsPage() {
           loading={loading}
           data={filteredPayments}
           keyExtractor={(p) => p.id}
-          emptyMessage="No supplier payments recorded yet."
+          emptyMessage="No supplier payment receipts recorded yet."
           columns={[
             {
               key: "date",
-              header: "Date",
-              cell: (p) => formatDate(p.payment_date),
+              header: "Receipt Date",
+              cell: (p) => formatDateOnly(p.payment_date),
+            },
+            {
+              key: "receiptNo",
+              header: "Receipt #",
+              cell: (p) => {
+                const meta = parseSupplierReceiptMeta(p);
+                return (
+                  <span className="font-mono font-bold text-indigo-800">
+                    {meta.receiptNo ? `#${meta.receiptNo}` : "—"}
+                  </span>
+                );
+              },
             },
             {
               key: "supplier",
-              header: "Supplier",
+              header: "Supplier / Agency",
               mobilePrimary: true,
               cell: (p) => (
-                <span className="font-semibold text-slate-900">
-                  {p.suppliers?.name || "Supplier"}
-                </span>
-              ),
-            },
-            {
-              key: "mode",
-              header: "Mode",
-              cell: (p) => (
-                <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-bold uppercase text-slate-700">
-                  {p.payment_method || "cash"}
-                </span>
-              ),
-            },
-            {
-              key: "ref",
-              header: "Reference / Notes",
-              cell: (p) => (
-                <div className="text-xs">
-                  <span className="font-mono font-medium text-slate-800">
-                    {p.reference_number || "—"}
+                <div>
+                  <span className="font-semibold text-slate-900">
+                    {p.suppliers?.name || "Supplier"}
                   </span>
-                  {p.notes && (
-                    <span className="block text-[11px] text-slate-500">{p.notes}</span>
-                  )}
+                  <span className="block text-[11px] text-slate-500">
+                    Paid by: {parseSupplierReceiptMeta(p).paidBy}
+                  </span>
                 </div>
               ),
             },
             {
+              key: "bill",
+              header: "Bill No. & Date",
+              cell: (p) => {
+                const meta = parseSupplierReceiptMeta(p);
+                return (
+                  <div className="text-xs">
+                    <span className="font-mono font-medium text-slate-800">
+                      {meta.billNo ? `Bill #${meta.billNo}` : "On Account"}
+                    </span>
+                    {meta.billDate && (
+                      <span className="block text-[11px] text-slate-500">
+                        {formatDateOnly(meta.billDate)}
+                      </span>
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
+              key: "mode",
+              header: "Cash / Cheque No.",
+              cell: (p) => {
+                const meta = parseSupplierReceiptMeta(p);
+                return (
+                  <div className="text-xs">
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-bold uppercase text-slate-700">
+                      {meta.instrumentNo || p.payment_method || "cash"}
+                    </span>
+                    {meta.remarks && (
+                      <span className="block text-[11px] text-slate-500 mt-0.5">
+                        {meta.remarks}
+                      </span>
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
               key: "amount",
-              header: "Amount Paid",
+              header: "Amount (Rs.)",
               cell: (p) => (
                 <span className="font-mono font-bold text-emerald-700">
                   {formatPrice(p.amount)}
@@ -1130,12 +1275,18 @@ export default function SupplierPaymentsPage() {
               <>
                 <ActionButton
                   icon={Pencil}
-                  label="Edit Payment"
-                  onClick={() => void loadPaymentIntoVoucher(p)}
+                  label="Edit Receipt"
+                  onClick={() => void loadPaymentIntoForm(p)}
                 />
                 <ActionButton
-                  icon={Printer}
-                  label="Print Receipt"
+                  icon={Receipt}
+                  label="Print Live Slip"
+                  onClick={() => printPhysicalSupplierReceiptSlip(p, supp)}
+                  variant="primary"
+                />
+                <ActionButton
+                  icon={FileText}
+                  label="Print Voucher"
                   onClick={() =>
                     printSupplierPaymentReceipt(
                       p,
@@ -1143,7 +1294,17 @@ export default function SupplierPaymentsPage() {
                       supp ? Number(supp.outstanding_amount ?? 0) : 0
                     )
                   }
-                  variant="primary"
+                />
+                <ActionButton
+                  icon={Printer}
+                  label="Print Both"
+                  onClick={() =>
+                    printSupplierPaymentBothReceipts(
+                      p,
+                      supp,
+                      supp ? Number(supp.outstanding_amount ?? 0) : 0
+                    )
+                  }
                 />
                 <ActionButton
                   icon={Trash2}
@@ -1157,7 +1318,7 @@ export default function SupplierPaymentsPage() {
         />
       </div>
 
-      {/* EDIT PAYMENT LOOKUP MODAL (Alt+G) */}
+      {/* EDIT RECEIPT LOOKUP MODAL (Alt+G) */}
       {showEditLookupModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
@@ -1166,10 +1327,10 @@ export default function SupplierPaymentsPage() {
                 <FileEdit className="h-5 w-5 text-amber-600" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Open Payment Voucher to Edit
+                    Open Receipt to Edit
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Search supplier name, bill ref, or amount (loads into Tally grid)
+                    Search by Receipt #, Bill #, Supplier name, or Rs. amount
                   </p>
                 </div>
               </div>
@@ -1193,7 +1354,7 @@ export default function SupplierPaymentsPage() {
                     setEditLookupQuery(e.target.value);
                     setEditLookupError("");
                   }}
-                  placeholder="Supplier name, ref #, or amount..."
+                  placeholder="Receipt #4184, supplier name, or Rs..."
                   className="h-10 w-full rounded-lg border border-slate-300 pl-9 pr-3 text-sm font-semibold text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                   autoFocus
                 />
@@ -1210,33 +1371,38 @@ export default function SupplierPaymentsPage() {
             {editLookupMatches.length > 1 && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  Matching Vouchers ({editLookupMatches.length}) — ↑/↓ &amp; Enter to edit
+                  Matching Receipts ({editLookupMatches.length}) — ↑/↓ &amp; Enter to edit
                 </p>
                 <div className="max-h-56 overflow-y-auto divide-y rounded-xl border border-slate-200">
-                  {editLookupMatches.map((m, idx) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => void loadPaymentIntoVoucher(m)}
-                      className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
-                        idx === editLookupIndex
-                          ? "bg-amber-50 ring-1 ring-inset ring-amber-400"
-                          : "hover:bg-slate-50"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-900 truncate">
-                          {m.suppliers?.name || "Supplier"}
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          {formatDate(m.payment_date)} · {m.reference_number || m.payment_method}
-                        </p>
-                      </div>
-                      <span className="ml-3 font-mono font-bold text-emerald-700 shrink-0">
-                        {formatPrice(m.amount)}
-                      </span>
-                    </button>
-                  ))}
+                  {editLookupMatches.map((m, idx) => {
+                    const meta = parseSupplierReceiptMeta(m);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => void loadPaymentIntoForm(m)}
+                        className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
+                          idx === editLookupIndex
+                            ? "bg-amber-50 ring-1 ring-inset ring-amber-400"
+                            : "hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 truncate">
+                            {m.suppliers?.name || "Supplier"}
+                            {meta.receiptNo ? ` · #${meta.receiptNo}` : ""}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {formatDateOnly(m.payment_date)} ·{" "}
+                            {meta.billNo ? `Bill #${meta.billNo}` : meta.instrumentNo}
+                          </p>
+                        </div>
+                        <span className="ml-3 font-mono font-bold text-emerald-700 shrink-0">
+                          {formatPrice(m.amount)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

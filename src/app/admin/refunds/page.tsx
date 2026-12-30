@@ -131,7 +131,9 @@ export default function RefundsPage() {
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold">Refund Management</h1>
-          <p className="text-sm text-gray-600">Track and process customer refunds &amp; disbursements</p>
+          <p className="text-sm text-gray-600">
+            Customer refunds &amp; disbursements — sales returns reflect directly without approval
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {refunds.length > 0 && (
@@ -151,10 +153,8 @@ export default function RefundsPage() {
             className="rounded-lg border px-3 py-2 text-sm bg-white"
           >
             <option value="all">All statuses</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
             <option value="paid">Paid</option>
+            <option value="pending">Pending (Legacy)</option>
           </select>
         </div>
       </div>
@@ -212,25 +212,7 @@ export default function RefundsPage() {
                         <Printer className="h-3.5 w-3.5 text-emerald-600" />
                         <span>Print</span>
                       </Button>
-                      {r.status === "pending" && (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => updateStatus(r.id, "approved")}
-                          >
-                            Approve
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => updateStatus(r.id, "rejected")}
-                          >
-                            Reject
-                          </Button>
-                        </>
-                      )}
-                      {r.status === "approved" && (
+                      {(r.status === "pending" || r.status === "approved") && (
                         <Button
                           size="sm"
                           onClick={() => updateStatus(r.id, "paid")}

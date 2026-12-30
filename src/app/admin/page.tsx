@@ -111,7 +111,7 @@ export default function AdminDashboardPage() {
         </Link>
       )}
 
-      <div className="grid grid-cols-2 gap-2 sm:gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3 xl:grid-cols-4">
         <StatCard
           label="Today's Online Sales"
           value={formatPrice(metrics.todayOnlineSales)}

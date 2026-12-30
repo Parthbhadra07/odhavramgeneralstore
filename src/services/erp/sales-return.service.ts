@@ -11,6 +11,21 @@ function clientReturnNumber(): string {
   return `SR-${year}-${Date.now().toString().slice(-6)}`;
 }
 
+function paidAtForReturnDate(returnDate?: string): string {
+  const now = new Date();
+  const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+  if (!returnDate || returnDate.slice(0, 10) === todayLocal) {
+    return now.toISOString();
+  }
+  const m = returnDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) {
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0).toISOString();
+  }
+  return now.toISOString();
+}
+
 export const salesReturnService = {
   async generateNumber(): Promise<string> {
     const supabase = requireClient();
@@ -196,7 +211,9 @@ export const salesReturnService = {
         customer_name: params.customerName ?? null,
         amount: totalAmount,
         refund_method: params.refundMethod ?? "cash",
-        status: "pending",
+        status: "paid",
+        approved_by: user?.id ?? null,
+        paid_at: paidAtForReturnDate(params.returnDate),
         created_by: user?.id ?? null,
       });
     }
@@ -596,7 +613,7 @@ export const salesReturnService = {
       .eq("id", params.returnId);
     if (headErr) throw headErr;
 
-    // 5. Keep linked refunds in sync
+    // 5. Keep linked refunds in sync (settled directly without approve/reject step)
     try {
       if (params.returnType === "refund") {
         const { data: existingRefund } = await supabase
@@ -611,6 +628,10 @@ export const salesReturnService = {
               amount: totalAmount,
               customer_id: params.customerId ?? null,
               customer_name: params.customerName ?? null,
+              refund_method: params.refundMethod ?? "cash",
+              status: "paid",
+              approved_by: user?.id ?? null,
+              paid_at: paidAtForReturnDate(params.returnDate),
             })
             .eq("id", existingRefund.id);
         } else {
@@ -622,7 +643,9 @@ export const salesReturnService = {
             customer_name: params.customerName ?? null,
             amount: totalAmount,
             refund_method: params.refundMethod ?? "cash",
-            status: "pending",
+            status: "paid",
+            approved_by: user?.id ?? null,
+            paid_at: paidAtForReturnDate(params.returnDate),
             created_by: user?.id ?? null,
           });
         }

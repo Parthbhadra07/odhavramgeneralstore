@@ -75,7 +75,16 @@ export default function SuppliersPage() {
   };
 
   const viewLedger = async (supplier: SupplierWithStats) => {
-    setLedgerSupplier(supplier);
+    const syncedBalance = await supplierService
+      .syncSupplierOutstanding(supplier.id)
+      .catch(() => supplier.outstanding_amount);
+    const updatedSupplier = { ...supplier, outstanding_amount: syncedBalance };
+    setLedgerSupplier(updatedSupplier);
+    setSuppliers((prev) =>
+      prev.map((s) =>
+        s.id === supplier.id ? { ...s, outstanding_amount: syncedBalance } : s
+      )
+    );
     const entries = await supplierService.getLedger(supplier.id);
     setLedger(entries);
   };
@@ -154,19 +163,19 @@ export default function SuppliersPage() {
         { label: "Supplier Name", value: ledgerSupplier.name },
         { label: "Outstanding Due", value: formatPrice(ledgerSupplier.outstanding_amount) },
         { label: "Total Purchases Inward", value: formatPrice(totalDebit) },
-        { label: "Total Payments Made", value: formatPrice(totalCredit) },
+        { label: "Total Payments / Returns (-)", value: formatPrice(totalCredit) },
       ],
       columns: [
         { header: "Date", width: "15%" },
         { header: "Particulars / Type", width: "25%" },
         { header: "Reference / Bill No", width: "24%" },
         { header: "Inward Purchase (+)", align: "right", width: "18%" },
-        { header: "Payment Made (-)", align: "right", width: "18%" },
+        { header: "Payment / Return (-)", align: "right", width: "18%" },
       ],
       rows: ledger.map((e) => ({
         cells: [
           formatDate(e.date),
-          e.type.toUpperCase(),
+          e.type.replace(/_/g, " ").toUpperCase(),
           e.reference || "—",
           e.debit > 0 ? formatPrice(e.debit) : "—",
           e.credit > 0 ? formatPrice(e.credit) : "—",
@@ -174,7 +183,7 @@ export default function SuppliersPage() {
       })),
       summaryRows: [
         { label: "Total Inward Purchases", value: formatPrice(totalDebit) },
-        { label: "Total Payments Disbursed", value: formatPrice(totalCredit) },
+        { label: "Total Payments & Debit Notes", value: formatPrice(totalCredit) },
         {
           label: "Current Balance Due",
           value: formatPrice(ledgerSupplier.outstanding_amount),
@@ -363,7 +372,7 @@ export default function SuppliersPage() {
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm dark:border-gray-700 bg-white"
             >
               <div>
-                <p className="font-medium capitalize">{entry.type}</p>
+                <p className="font-medium capitalize">{entry.type.replace(/_/g, " ")}</p>
                 <p className="text-gray-500">{formatDate(entry.date)} · {entry.reference}</p>
               </div>
               <div className="flex items-center gap-3">

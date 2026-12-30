@@ -438,9 +438,10 @@ export const creditService = {
     ).length;
 
     const todayStr = format(todayStart, "yyyy-MM-dd");
-    const todaysCreditRows = rows.filter(
-      (r) => r.created_at >= todayStart.toISOString()
-    );
+    const todaysCreditRows = rows.filter((r) => {
+      if (r.entry_date) return String(r.entry_date).slice(0, 10) === todayStr;
+      return r.created_at >= todayStart.toISOString();
+    });
 
     const todaysCreditGiven = todaysCreditRows
       .filter((r) => r.transaction_type === "credit")
@@ -467,14 +468,22 @@ export const creditService = {
       )
       .reduce((s, r) => s + Number(r.amount), 0);
 
-    const overdueAmount = rows
-      .filter(
-        (r) =>
-          r.transaction_type === "credit" &&
-          r.due_date &&
-          r.due_date < todayStr
-      )
-      .reduce((s, r) => s + Number(r.amount), 0);
+    // Cap each customer's overdue credits by their actual remaining credit_balance
+    const balanceByCustomer = new Map(
+      (customers ?? []).map((c) => [c.id, Math.max(0, Number(c.credit_balance || 0))])
+    );
+    const overdueByCustomer = new Map<string, number>();
+    for (const r of rows) {
+      if (r.transaction_type === "credit" && r.due_date && r.due_date < todayStr) {
+        const cur = overdueByCustomer.get(r.customer_id) ?? 0;
+        overdueByCustomer.set(r.customer_id, cur + Number(r.amount || 0));
+      }
+    }
+    let overdueAmount = 0;
+    for (const [custId, rawOverdue] of overdueByCustomer.entries()) {
+      const remaining = balanceByCustomer.get(custId) ?? 0;
+      overdueAmount += Math.min(rawOverdue, remaining);
+    }
 
     return {
       totalCreditGiven: Math.round(totalCreditGiven * 100) / 100,

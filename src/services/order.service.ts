@@ -497,12 +497,15 @@ export const orderService = {
     // If order is transitioning TO cancelled from non-cancelled, restore stock!
     if (orderStatus === "cancelled" && prevStatus && prevStatus !== "cancelled") {
       try {
-        await supabase.rpc("restore_online_order_stock", { p_order_id: orderId });
+        const { error: restoreErr } = await supabase.rpc("restore_online_order_stock", {
+          p_order_id: orderId,
+        });
+        if (restoreErr) throw restoreErr;
       } catch (err) {
         console.warn("restore_online_order_stock RPC failed, falling back to manual restore:", err);
         for (const item of existing.order_items ?? []) {
           try {
-            await supabase.rpc("apply_stock_movement", {
+            const { error: moveErr } = await supabase.rpc("apply_stock_movement", {
               p_product_id: item.product_id,
               p_quantity: item.quantity,
               p_movement_type: "cancel",
@@ -510,6 +513,7 @@ export const orderService = {
               p_reference_id: orderId,
               p_notes: `Online order ${existing.order_number || orderId} cancelled`,
             });
+            if (moveErr) throw moveErr;
           } catch {
             const { data: prod } = await supabase
               .from("products")
@@ -529,7 +533,7 @@ export const orderService = {
       // Transitioning FROM cancelled back to active, re-deduct stock
       for (const item of existing?.order_items ?? []) {
         try {
-          await supabase.rpc("apply_stock_movement", {
+          const { error: deductErr } = await supabase.rpc("apply_stock_movement", {
             p_product_id: item.product_id,
             p_quantity: -item.quantity,
             p_movement_type: "online_order",
@@ -537,6 +541,7 @@ export const orderService = {
             p_reference_id: orderId,
             p_notes: `Online order ${existing?.order_number || orderId} re-activated`,
           });
+          if (deductErr) throw deductErr;
         } catch {
           const { data: prod } = await supabase
             .from("products")

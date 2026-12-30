@@ -727,7 +727,7 @@ export const posService = {
 
     for (const item of sale.pos_sale_items ?? []) {
       const effQty = item.quantity * (Number(item.pack_multiplier) || 1);
-      await supabase.rpc("apply_stock_movement", {
+      const { error: stockErr } = await supabase.rpc("apply_stock_movement", {
         p_product_id: item.product_id,
         p_quantity: effQty,
         p_movement_type: "cancel",
@@ -735,6 +735,20 @@ export const posService = {
         p_reference_id: saleId,
         p_notes: "POS bill cancelled",
       });
+      if (stockErr) {
+        console.warn("apply_stock_movement RPC failed on cancelBill, restoring product stock directly:", stockErr);
+        const { data: prod } = await supabase
+          .from("products")
+          .select("stock")
+          .eq("id", item.product_id)
+          .single();
+        if (prod) {
+          await supabase
+            .from("products")
+            .update({ stock: Math.max(0, Number(prod.stock || 0) + effQty) })
+            .eq("id", item.product_id);
+        }
+      }
     }
 
     await supabase

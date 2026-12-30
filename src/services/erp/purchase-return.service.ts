@@ -1,4 +1,5 @@
 import { requireClient } from "@/lib/supabase/client";
+import { supplierService } from "@/services/erp/supplier.service";
 import type {
   PurchaseReturn,
   PurchaseReturnItem,
@@ -112,6 +113,8 @@ export const purchaseReturnService = {
       .insert(itemRows);
     if (itemsErr) throw itemsErr;
 
+    await supplierService.syncSupplierOutstanding(params.supplierId).catch(() => {});
+
     return this.getById(returnId) as Promise<PurchaseReturn>;
   },
 
@@ -210,6 +213,14 @@ export const purchaseReturnService = {
     if (params.reasonNotes !== undefined) headerUpdates.reason_notes = params.reasonNotes;
 
     await supabase.from("purchase_returns").update(headerUpdates).eq("id", params.returnId);
+
+    const targetSupplierId = params.supplierId ?? existing.supplier_id;
+    if (existing.supplier_id && params.supplierId && params.supplierId !== existing.supplier_id) {
+      await supplierService.syncSupplierOutstanding(existing.supplier_id).catch(() => {});
+    }
+    if (targetSupplierId) {
+      await supplierService.syncSupplierOutstanding(targetSupplierId).catch(() => {});
+    }
 
     return this.getById(params.returnId) as Promise<PurchaseReturn>;
   },
@@ -375,6 +386,13 @@ export const purchaseReturnService = {
       .eq("id", params.returnId);
     if (headErr) throw headErr;
 
+    if (existing.supplier_id && params.supplierId !== existing.supplier_id) {
+      await supplierService.syncSupplierOutstanding(existing.supplier_id).catch(() => {});
+    }
+    if (params.supplierId) {
+      await supplierService.syncSupplierOutstanding(params.supplierId).catch(() => {});
+    }
+
     return this.getById(params.returnId) as Promise<PurchaseReturn>;
   },
 
@@ -420,5 +438,9 @@ export const purchaseReturnService = {
 
     const { error } = await supabase.from("purchase_returns").delete().eq("id", id);
     if (error) throw error;
+
+    if (ret.supplier_id) {
+      await supplierService.syncSupplierOutstanding(ret.supplier_id).catch(() => {});
+    }
   },
 };
