@@ -1,4 +1,5 @@
 import { requireClient } from "@/lib/supabase/client";
+import { encodeSupplierAddress, extractSupplierMeta, hydrateSupplier } from "@/utils/supplier-meta";
 import type { PurchaseBill, Supplier, SupplierPayment, SupplierWithStats } from "@/types/erp";
 
 export const supplierService = {
@@ -9,7 +10,7 @@ export const supplierService = {
       .select("*")
       .order("name");
     if (error) throw error;
-    return (data ?? []) as Supplier[];
+    return ((data ?? []) as Supplier[]).map(hydrateSupplier);
   },
 
   async listWithStats(): Promise<SupplierWithStats[]> {
@@ -90,27 +91,120 @@ export const supplierService = {
 
   async upsert(supplier: Partial<Supplier> & { name: string }): Promise<Supplier> {
     const supabase = requireClient();
+    const plainAddress = extractSupplierMeta(supplier.address).plainAddress;
+
+    const fullPayload: Record<string, unknown> = {
+      name: supplier.name.trim(),
+      mobile: supplier.mobile?.trim() || null,
+      alt_mobile: supplier.alt_mobile?.trim() || null,
+      gst_number: supplier.gst_number?.trim().toUpperCase() || null,
+      fssai_number: supplier.fssai_number?.trim() || null,
+      address: plainAddress || null,
+      state: supplier.state?.trim() || null,
+      state_code: supplier.state_code?.trim() || null,
+      salesman_name: supplier.salesman_name?.trim() || null,
+      salesman_mobile: supplier.salesman_mobile?.trim() || null,
+      email: supplier.email?.trim() || null,
+    };
+
+    const coreFallbackPayload: Record<string, unknown> = {
+      name: supplier.name.trim(),
+      mobile: supplier.mobile?.trim() || null,
+      gst_number: supplier.gst_number?.trim().toUpperCase() || null,
+      email: supplier.email?.trim() || null,
+      address: encodeSupplierAddress(plainAddress, {
+        alt_mobile: supplier.alt_mobile,
+        fssai_number: supplier.fssai_number,
+        state: supplier.state,
+        state_code: supplier.state_code,
+        salesman_name: supplier.salesman_name,
+        salesman_mobile: supplier.salesman_mobile,
+      }),
+    };
+
+    const isMissingColumnErr = (err: { message?: string; code?: string } | null) => {
+      if (!err) return false;
+      const msg = String(err.message || "").toLowerCase();
+      return (
+        err.code === "PGRST204" ||
+        err.code === "42703" ||
+        msg.includes("column") ||
+        msg.includes("schema cache")
+      );
+    };
+
     if (supplier.id) {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("suppliers")
-        .update({ ...supplier, updated_at: new Date().toISOString() })
+        .update({ ...fullPayload, updated_at: new Date().toISOString() })
         .eq("id", supplier.id)
         .select()
         .single();
+
+      if (isMissingColumnErr(error)) {
+        const retry = await supabase
+          .from("suppliers")
+          .update({ ...coreFallbackPayload, updated_at: new Date().toISOString() })
+          .eq("id", supplier.id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) throw error;
-      return data as Supplier;
+      return hydrateSupplier(data as Supplier);
     }
-    const { data, error } = await supabase
+
+    let { data, error } = await supabase
       .from("suppliers")
-      .insert(supplier)
+      .insert(fullPayload)
       .select()
       .single();
+
+    if (isMissingColumnErr(error)) {
+      const retry = await supabase
+        .from("suppliers")
+        .insert(coreFallbackPayload)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) throw error;
-    return data as Supplier;
+    return hydrateSupplier(data as Supplier);
   },
 
   async delete(id: string): Promise<void> {
     const supabase = requireClient();
+    const [billsCountRes, paymentsCountRes, returnsCountRes] = await Promise.all([
+      supabase
+        .from("purchase_bills")
+        .select("id", { count: "exact", head: true })
+        .eq("supplier_id", id),
+      supabase
+        .from("supplier_payments")
+        .select("id", { count: "exact", head: true })
+        .eq("supplier_id", id),
+      supabase
+        .from("purchase_returns")
+        .select("id", { count: "exact", head: true })
+        .eq("supplier_id", id),
+    ]);
+
+    const billCount = billsCountRes.count ?? 0;
+    const payCount = paymentsCountRes.count ?? 0;
+    const retCount = returnsCountRes.count ?? 0;
+
+    if (billCount > 0 || payCount > 0 || retCount > 0) {
+      const parts: string[] = [];
+      if (billCount > 0) parts.push(`${billCount} purchase bill(s)`);
+      if (payCount > 0) parts.push(`${payCount} payment(s)`);
+      if (retCount > 0) parts.push(`${retCount} purchase return(s)`);
+      throw new Error(
+        `Cannot delete this supplier because they have ${parts.join(", ")} linked. Remove those transactions first or edit the supplier details.`
+      );
+    }
+
     const { error } = await supabase.from("suppliers").delete().eq("id", id);
     if (error) throw error;
   },

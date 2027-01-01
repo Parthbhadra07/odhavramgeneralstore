@@ -5,7 +5,7 @@ import { Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
 import Link from "next/link";
-import { Plus, Trash2, Save, ShieldCheck, MessageCircle, Printer, CheckCheck } from "lucide-react";
+import { Trash2, Save, ShieldCheck, MessageCircle, Printer, CheckCheck, CheckCircle2, Search, ArrowRight } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { orderService } from "@/services/order.service";
 import { productService } from "@/services/product.service";
@@ -54,7 +54,8 @@ function AdminOrderDetailContent() {
   const { settings } = useStoreSettings();
   const { isSuperAdmin } = useAuth();
   const [saving, setSaving] = useState(false);
-  const [addProductId, setAddProductId] = useState("");
+  const [productSearch, setProductSearch] = useState("");
+  const [showProductSuggest, setShowProductSuggest] = useState(false);
   const [deliveryCharge, setDeliveryCharge] = useState(0);
   const [deliveryPerson, setDeliveryPerson] = useState("");
   const [deliveryOtpInput, setDeliveryOtpInput] = useState("");
@@ -247,20 +248,39 @@ function AdminOrderDetailContent() {
     }
   };
 
-  const addItem = () => {
-    const p = products.find((x) => x.id === addProductId);
-    if (!p) return;
-    setItems((prev) => [
-      ...prev,
-      {
-        productId: p.id,
-        productName: p.name,
-        quantity: 1,
-        price: p.price,
-      },
-    ]);
-    setAddProductId("");
+  const addProductToOrder = (p: Product) => {
+    setItems((prev) => {
+      const idx = prev.findIndex((it) => it.productId === p.id);
+      if (idx >= 0) {
+        return prev.map((it, i) =>
+          i === idx ? { ...it, quantity: Number(it.quantity || 0) + 1 } : it
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: p.id,
+          productName: p.name,
+          quantity: 1,
+          price: p.price,
+        },
+      ];
+    });
+    setProductSearch("");
+    setShowProductSuggest(false);
   };
+
+  const productSuggestions = (() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return [];
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return products
+      .filter((p) => {
+        const hay = `${p.name} ${p.brand || ""} ${p.barcode || ""}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 10);
+  })();
 
   if (!id) return <p className="p-8">Invalid order.</p>;
   if (!order) return <p>Loading...</p>;
@@ -300,6 +320,56 @@ function AdminOrderDetailContent() {
             </button>
           )}
           <OrderStatusBadge status={order.order_status} />
+        </div>
+      </div>
+
+      {/* Systematic Visual Fulfillment Pipeline */}
+      <div className="rounded-xl border border-slate-200 bg-white p-3 sm:p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Order Fulfillment Stage (Click stage to select)
+          </span>
+          {order.order_status !== "delivered" && order.order_status !== "cancelled" && (
+            <Button
+              type="button"
+              size="sm"
+              loading={saving}
+              onClick={updateStatus}
+              className="gap-1.5 h-8 text-xs font-bold"
+            >
+              <span>Apply: {ORDER_STATUS_LABELS[status]}</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
+          {ORDER_STATUSES.filter((s) => s !== "cancelled").map((st, idx) => {
+            const isCurrent =
+              order.order_status === st ||
+              (String(order.order_status) === "pending" && st === "received");
+            const isSelected = status === st;
+            return (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatus(st)}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-bold transition cursor-pointer ${
+                  isSelected
+                    ? "border-green-700 bg-green-700 text-white shadow-xs"
+                    : isCurrent
+                      ? "border-green-300 bg-green-50 text-green-900"
+                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {isCurrent ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <span className="text-[10px] opacity-70">{idx + 1}.</span>
+                )}
+                <span className="truncate">{ORDER_STATUS_LABELS[st]}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -604,22 +674,46 @@ function AdminOrderDetailContent() {
           </tbody>
         </table>
         </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <select
-            value={addProductId}
-            onChange={(e) => setAddProductId(e.target.value)}
-            className="rounded-lg border px-3 py-2 text-sm"
-          >
-            <option value="">Add product...</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} — {formatPrice(p.price)}
-              </option>
-            ))}
-          </select>
-          <Button variant="outline" size="sm" onClick={addItem}>
-            <Plus className="h-4 w-4" /> Add
-          </Button>
+        <div className="relative max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            value={productSearch}
+            onFocus={() => {
+              if (productSearch.trim()) setShowProductSuggest(true);
+            }}
+            onBlur={() => setTimeout(() => setShowProductSuggest(false), 160)}
+            onChange={(e) => {
+              setProductSearch(e.target.value);
+              setShowProductSuggest(Boolean(e.target.value.trim()));
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && productSuggestions.length > 0) {
+                e.preventDefault();
+                addProductToOrder(productSuggestions[0]);
+              }
+            }}
+            placeholder="Search product by name or barcode to add..."
+            className="h-9 w-full rounded-lg border border-slate-300 pl-9 pr-3 text-sm focus:border-green-600 focus:outline-none"
+          />
+          {showProductSuggest && productSuggestions.length > 0 && (
+            <ul className="absolute left-0 top-full z-40 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
+              {productSuggestions.map((p) => (
+                <li key={p.id}>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => addProductToOrder(p)}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-green-50"
+                  >
+                    <span className="font-medium text-slate-900 truncate pr-2">{p.name}</span>
+                    <span className="font-mono font-bold text-green-800 shrink-0">
+                      {formatPrice(p.price)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
         <div className="mt-4 space-y-1 border-t pt-4 text-sm">
           <div className="flex justify-between">

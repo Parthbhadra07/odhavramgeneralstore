@@ -247,8 +247,14 @@ export interface Supplier {
   id: string;
   name: string;
   mobile: string | null;
+  alt_mobile?: string | null;
   gst_number: string | null;
+  fssai_number?: string | null;
   address: string | null;
+  state?: string | null;
+  state_code?: string | null;
+  salesman_name?: string | null;
+  salesman_mobile?: string | null;
   email: string | null;
   outstanding_amount: number;
   created_at: string;
