@@ -114,7 +114,7 @@ export default function ProfitLossPage() {
           { cells: [4, "IV. Cost of Goods Sold (Materials Consumed / COGS)", "Direct Cost", formatPrice(pl.cogs)] },
           { cells: [5, "V. Gross Profit Margin on Merchandise (III - IV)", "Trading Profit", formatPrice(pl.grossProfit)] },
           { cells: [6, "VI. Other Operating Income (Delivery Fees Inward)", "Other Income", `+ ${formatPrice(Number(pl.deliveryCharges || 0))}`] },
-          { cells: [7, "VII. Store Operating Overheads & Expenses", "Indirect Expenses", `- ${formatPrice(pl.expenses + (pl.deliveryFuelExpense || 0))}`] },
+          { cells: [7, "VII. Store Operating Overheads & Expenses", "Indirect Expenses", `- ${formatPrice(pl.expenses)}`] },
           ...(pl.expensesBreakdown || []).map((e, idx) => ({
             cells: [
               `7.${idx + 1}`,
@@ -123,14 +123,6 @@ export default function ProfitLossPage() {
               `- ${formatPrice(e.amount)}`,
             ],
           })),
-          ...(Number(pl.deliveryFuelExpense || 0) > 0 ? [{
-            cells: [
-              `7.${(pl.expensesBreakdown || []).length + 1}`,
-              `   • Delivery Vehicle Fuel & Transit Expenses`,
-              "Delivery Transit Cost",
-              `- ${formatPrice(pl.deliveryFuelExpense || 0)}`,
-            ],
-          }] : []),
           { cells: [8, "VIII. Net Profit / (Loss) for the Period", "Bottom Line Profit", formatPrice(pl.netProfit)] },
         ],
         summaryRows: [
@@ -186,10 +178,9 @@ export default function ProfitLossPage() {
   const tradingCrTotal = netSales + (!isGrossProfit ? Math.abs(grossProfit) : 0);
   const tradingBalancedTotal = Math.max(tradingDrTotal, tradingCrTotal);
 
-  // Profit & Loss Section (purchaseReturns adjusts netPurchases; discounts already deducted from net POS sales)
+  // Profit & Loss Section (purchaseReturns adjusts netPurchases; delivery fees counted in full)
   const otherIncome = pl?.deliveryCharges ?? 0;
-  const deliveryFuel = pl?.deliveryFuelExpense ?? 0;
-  const operatingExpenses = (pl?.expenses ?? 0) + deliveryFuel;
+  const operatingExpenses = pl?.expenses ?? 0;
   const netProfit = pl?.netProfit ?? 0;
   const isNetProfit = netProfit >= 0;
 
@@ -575,19 +566,6 @@ export default function ProfitLossPage() {
                             )}
                           </div>
 
-                          {/* Delivery Vehicle Fuel & Transit Expenses */}
-                          {(pl.deliveryFuelExpense ?? 0) > 0 && (
-                            <div className="flex justify-between items-center text-slate-700">
-                              <div>
-                                <span>To Delivery Vehicle Fuel &amp; Transit Cost</span>
-                                <p className="text-[10px] text-slate-400">Fuel &amp; vehicle transit cost during customer delivery</p>
-                              </div>
-                              <span className="font-mono font-semibold text-rose-700">
-                                {formatPrice(pl.deliveryFuelExpense ?? 0)}
-                              </span>
-                            </div>
-                          )}
-
                           {/* Sales Discounts Allowed (Memo — already deducted from Gross Sales) */}
                           {pl.discounts > 0 && (
                             <div className="flex justify-between items-center text-slate-400">
@@ -638,7 +616,7 @@ export default function ProfitLossPage() {
                               <div>
                                 <span>By Delivery Charges Inward</span>
                                 <p className="text-[10px] text-slate-400">
-                                  Gross: {formatPrice(pl.deliveryCharges)} · Net Margin: {formatPrice(pl.netDeliveryProfit ?? (pl.deliveryCharges - (pl.deliveryFuelExpense ?? 0)))}
+                                  Full delivery fee collected (fuel/petrol tracked in Expenses)
                                 </p>
                               </div>
                               <span className="font-mono font-semibold">{formatPrice(pl.deliveryCharges)}</span>

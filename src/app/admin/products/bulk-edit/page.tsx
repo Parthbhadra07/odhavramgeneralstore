@@ -118,6 +118,67 @@ export default function BulkEditProductsPage() {
   const [pasteText, setPasteText] = useState("");
   const [uploadingProductId, setUploadingProductId] = useState<string | null>(null);
   const [activeUploadProductId, setActiveUploadProductId] = useState<string | null>(null);
+  const [sellingColWidth, setSellingColWidth] = useState(140);
+  const [mrpColWidth, setMrpColWidth] = useState(125);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      try {
+        const raw = localStorage.getItem("bulk_edit_price_col_widths");
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as { selling?: number; mrp?: number };
+        if (typeof parsed.selling === "number" && parsed.selling >= 95 && parsed.selling <= 360) {
+          setSellingColWidth(parsed.selling);
+        }
+        if (typeof parsed.mrp === "number" && parsed.mrp >= 95 && parsed.mrp <= 360) {
+          setMrpColWidth(parsed.mrp);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  const persistPriceWidths = useCallback((selling: number, mrp: number) => {
+    try {
+      localStorage.setItem("bulk_edit_price_col_widths", JSON.stringify({ selling, mrp }));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const startPriceColResize = (e: React.MouseEvent, col: "selling" | "mrp") => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = col === "selling" ? sellingColWidth : mrpColWidth;
+    let latestW = startW;
+
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.max(95, Math.min(360, Math.round(startW + (ev.clientX - startX))));
+      if (col === "selling") setSellingColWidth(latestW);
+      else setMrpColWidth(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      persistPriceWidths(
+        col === "selling" ? latestW : sellingColWidth,
+        col === "mrp" ? latestW : mrpColWidth
+      );
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const resetPriceColWidth = (col: "selling" | "mrp") => {
+    const nextSelling = col === "selling" ? 140 : sellingColWidth;
+    const nextMrp = col === "mrp" ? 125 : mrpColWidth;
+    setSellingColWidth(nextSelling);
+    setMrpColWidth(nextMrp);
+    persistPriceWidths(nextSelling, nextMrp);
+  };
 
   const cellRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1092,11 +1153,41 @@ export default function BulkEditProductsPage() {
                 <th className="w-24 border-b border-r border-gray-300 px-2 py-2.5 text-right font-bold">
                   Cost ₹
                 </th>
-                <th className="w-28 border-b border-r border-gray-300 bg-emerald-50/80 px-2 py-2.5 text-right font-bold text-emerald-900">
+                <th
+                  style={{
+                    width: `${sellingColWidth}px`,
+                    minWidth: `${sellingColWidth}px`,
+                    maxWidth: `${sellingColWidth}px`,
+                  }}
+                  className="group relative select-none border-b border-r border-gray-300 bg-emerald-50/80 px-2.5 py-2.5 text-right font-bold text-emerald-900"
+                >
                   Selling ₹ *
+                  <div
+                    onMouseDown={(e) => startPriceColResize(e, "selling")}
+                    onDoubleClick={() => resetPriceColWidth("selling")}
+                    title="Drag to resize column · Double-click to reset"
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize flex items-center justify-center hover:bg-emerald-500/20"
+                  >
+                    <span className="h-4 w-0.5 rounded bg-emerald-400/70 group-hover:bg-emerald-700" />
+                  </div>
                 </th>
-                <th className="w-24 border-b border-r border-gray-300 px-2 py-2.5 text-right font-bold">
+                <th
+                  style={{
+                    width: `${mrpColWidth}px`,
+                    minWidth: `${mrpColWidth}px`,
+                    maxWidth: `${mrpColWidth}px`,
+                  }}
+                  className="group relative select-none border-b border-r border-gray-300 px-2.5 py-2.5 text-right font-bold"
+                >
                   MRP ₹
+                  <div
+                    onMouseDown={(e) => startPriceColResize(e, "mrp")}
+                    onDoubleClick={() => resetPriceColWidth("mrp")}
+                    title="Drag to resize column · Double-click to reset"
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize flex items-center justify-center hover:bg-emerald-500/20"
+                  >
+                    <span className="h-4 w-0.5 rounded bg-gray-400/70 group-hover:bg-emerald-700" />
+                  </div>
                 </th>
                 <th className="w-20 border-b border-r border-gray-300 px-2 py-2.5 text-right font-bold">
                   GST %

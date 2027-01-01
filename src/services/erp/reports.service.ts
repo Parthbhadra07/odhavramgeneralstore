@@ -112,9 +112,9 @@ export const erpReportsService = {
     // Pure merchandise sales (Gross Merchandise Value without delivery charges)
     const onlineProductRevenue = Math.max(0, onlineGrossTotal - deliveryCharges);
 
-    // Delivery fuel & transit expense (vehicle fuel & delivery run overhead ~65% of delivery fee)
-    const deliveryFuelExpense = Math.round(deliveryCharges * 0.65 * 100) / 100;
-    const netDeliveryProfit = Math.round((deliveryCharges - deliveryFuelExpense) * 100) / 100;
+    // Full delivery charges collected (fuel/petrol expenses are recorded manually in Expenses)
+    const deliveryFuelExpense = 0;
+    const netDeliveryProfit = Math.round(deliveryCharges * 100) / 100;
 
     return {
       revenue: posRevenue + onlineProductRevenue,
@@ -299,9 +299,9 @@ export const erpReportsService = {
     // Operating Incomes: Delivery fees collected (purchaseReturns reduces netPurchases, not profit)
     const totalOtherIncome = sales.deliveryCharges;
 
-    // Operating Expenses: Cash expenses + Delivery Fuel & Transit Expense
+    // Operating Expenses: Recorded store expenses (petrol/fuel added manually in Expenses)
     // (sales.revenue is already net of POS bill discounts, so do not subtract sales.discounts twice)
-    const totalOperatingExpenses = expenseTotal + sales.deliveryFuelExpense;
+    const totalOperatingExpenses = expenseTotal;
 
     // Net Profit: Gross Profit + Other Operating Income - Operating Expenses
     const netProfit = Math.round((grossProfit + totalOtherIncome - totalOperatingExpenses) * 100) / 100;
