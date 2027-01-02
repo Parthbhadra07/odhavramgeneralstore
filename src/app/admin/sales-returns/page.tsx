@@ -161,14 +161,39 @@ export default function SalesReturnsPage() {
 
   const load = () => {
     salesReturnService.list().then(setReturns);
-    posService.list({ limit: 50 }).then(setPosSales);
-    orderService.getAll().then((o) => setOnlineOrders(o.slice(0, 50))).catch(() => {});
+    posService.list({ limit: 200 }).then((loaded) => {
+      setPosSales((prev) => {
+        const loadedIds = new Set(loaded.map((s) => s.id));
+        const extra = prev.filter((s) => !loadedIds.has(s.id));
+        return [...extra, ...loaded];
+      });
+    });
+    orderService.getAll().then((o) => setOnlineOrders(o.slice(0, 100))).catch(() => {});
     customerService.list().then(setCustomers);
     inventoryService.listProducts().then(setProducts);
   };
 
   useEffect(() => {
     load();
+    const targetSaleId =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("posSaleId")
+        : null;
+    if (!targetSaleId) return;
+    posService.getById(targetSaleId).then((sale) => {
+      if (!sale) return;
+      setPosSales((prev) => (prev.some((s) => s.id === sale.id) ? prev : [sale, ...prev]));
+      setForm((prev) => ({
+        ...prev,
+        sourceType: "pos",
+        posSaleId: sale.id,
+        customerId: sale.customer_id ?? "",
+        customerName: sale.customer_name ?? "",
+        customerMobile: sale.customer_mobile ?? "",
+        ...(sale.payment_method === "credit" ? { returnType: "store_credit" } : {}),
+      }));
+      setShowForm(true);
+    });
   }, []);
 
   const selectedPos = posSales.find((s) => s.id === form.posSaleId);

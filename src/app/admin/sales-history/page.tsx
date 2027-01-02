@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Receipt,
   Search,
@@ -16,10 +16,12 @@ import {
   AlertTriangle,
   Pencil,
   FileText,
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
-import { posService } from "@/services/erp";
-import type { PosSale, PosSaleFilters, PosSalesHistoryStats } from "@/types/erp";
+import { posService, salesReturnService } from "@/services/erp";
+import type { PosSale, PosSaleFilters, PosSalesHistoryStats, SalesReturn } from "@/types/erp";
+import { computeSaleItemReturnMap, type BillReturnSummary } from "@/utils/sales-return-meta";
 import { StatCard } from "@/components/admin/stat-card";
 import { ResponsiveTable } from "@/components/admin/responsive-table";
 import { BillDetailModal } from "@/components/admin/bill-detail-modal";
@@ -66,12 +68,14 @@ export default function SalesHistoryPage() {
   const { settings } = useStoreSettings();
   const [stats, setStats] = useState<PosSalesHistoryStats | null>(null);
   const [sales, setSales] = useState<PosSale[]>([]);
+  const [returnsBySaleId, setReturnsBySaleId] = useState<Record<string, SalesReturn[]>>({});
   const [filters, setFilters] = useState<PosSaleFilters>(defaultFilters);
+  const [returnedOnly, setReturnedOnly] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
   const [editingSaleId, setEditingSaleId] = useState<string | null>(null);
-  const [quickView, setQuickView] = useState<"all" | "today" | "current_fy" | "last10">("all");
+  const [quickView, setQuickView] = useState<"all" | "today" | "current_fy" | "last10" | "returned">("all");
 
   const [saleToDelete, setSaleToDelete] = useState<PosSale | null>(null);
   const [restoreStockOnDelete, setRestoreStockOnDelete] = useState(true);
@@ -120,12 +124,36 @@ export default function SalesHistoryPage() {
         posService.getHistoryStats(),
         posService.searchBills(buildQuery()),
       ]);
+      const visibleBills = bills.filter((b) => b.sale_status !== "held");
       setStats(s);
-      setSales(bills.filter((b) => b.sale_status !== "held"));
+      setSales(visibleBills);
+      try {
+        const grouped = await salesReturnService.getByPosSaleIds(
+          visibleBills.map((b) => b.id)
+        );
+        setReturnsBySaleId(grouped);
+      } catch {
+        setReturnsBySaleId({});
+      }
     } finally {
       setLoading(false);
     }
   }, [buildQuery]);
+
+  const returnSummaryBySaleId = useMemo(() => {
+    const map: Record<string, BillReturnSummary> = {};
+    for (const sale of sales) {
+      const rets = returnsBySaleId[sale.id];
+      if (!rets || rets.length === 0) continue;
+      map[sale.id] = computeSaleItemReturnMap(sale.pos_sale_items ?? [], rets);
+    }
+    return map;
+  }, [sales, returnsBySaleId]);
+
+  const displayedSales = useMemo(() => {
+    if (!returnedOnly && quickView !== "returned") return sales;
+    return sales.filter((s) => (returnSummaryBySaleId[s.id]?.returnedItemCount ?? 0) > 0);
+  }, [sales, returnedOnly, quickView, returnSummaryBySaleId]);
 
   useEffect(() => {
     load();
@@ -384,15 +412,21 @@ export default function SalesHistoryPage() {
         <div className="flex flex-wrap gap-1">
           <Button
             size="sm"
-            variant={quickView === "all" ? "primary" : "outline"}
-            onClick={() => setQuickView("all")}
+            variant={quickView === "all" && !returnedOnly ? "primary" : "outline"}
+            onClick={() => {
+              setReturnedOnly(false);
+              setQuickView("all");
+            }}
           >
             All
           </Button>
           <Button
             size="sm"
             variant={quickView === "last10" ? "primary" : "outline"}
-            onClick={() => setQuickView("last10")}
+            onClick={() => {
+              setReturnedOnly(false);
+              setQuickView("last10");
+            }}
           >
             <Clock className="mr-1 h-3 w-3" />
             Last 10
@@ -400,17 +434,35 @@ export default function SalesHistoryPage() {
           <Button
             size="sm"
             variant={quickView === "today" ? "primary" : "outline"}
-            onClick={() => setQuickView("today")}
+            onClick={() => {
+              setReturnedOnly(false);
+              setQuickView("today");
+            }}
           >
             Today
           </Button>
           <Button
             size="sm"
             variant={quickView === "current_fy" ? "primary" : "outline"}
-            onClick={() => setQuickView("current_fy")}
+            onClick={() => {
+              setReturnedOnly(false);
+              setQuickView("current_fy");
+            }}
           >
             <Calendar className="mr-1 h-3 w-3" />
             FY {getActiveFinancialYearCode().replace("FY", "")}
+          </Button>
+          <Button
+            size="sm"
+            variant={quickView === "returned" || returnedOnly ? "primary" : "outline"}
+            onClick={() => {
+              const next = quickView !== "returned" && !returnedOnly;
+              setReturnedOnly(next);
+              setQuickView(next ? "returned" : "all");
+            }}
+          >
+            <RotateCcw className="mr-1 h-3 w-3" />
+            Returned Items
           </Button>
         </div>
       </div>
@@ -570,11 +622,22 @@ export default function SalesHistoryPage() {
             />
             Cancelled bills
           </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={returnedOnly || quickView === "returned"}
+              onChange={(e) => {
+                setReturnedOnly(e.target.checked);
+                if (!e.target.checked && quickView === "returned") setQuickView("all");
+              }}
+            />
+            With returned items only
+          </label>
         </div>
       )}
 
       <ResponsiveTable
-        data={sales}
+        data={displayedSales}
         loading={loading}
         keyExtractor={(s) => s.id}
         emptyMessage="No bills found. Try adjusting filters."
@@ -597,12 +660,44 @@ export default function SalesHistoryPage() {
             key: "bill",
             header: "Bill #",
             mobilePrimary: true,
-            cell: (s) => (
-              <div>
-                <p className="font-mono font-medium">{s.bill_number}</p>
-                <p className="text-xs text-gray-500">{formatDate(s.created_at)}</p>
-              </div>
-            ),
+            cell: (s) => {
+              const summary = returnSummaryBySaleId[s.id];
+              const returnedList = summary
+                ? summary.items.filter((i) => i.returnedQty > 0)
+                : [];
+              return (
+                <div>
+                  <p className="font-mono font-medium">{s.bill_number}</p>
+                  <p className="text-xs text-gray-500">{formatDate(s.created_at)}</p>
+                  {returnedList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSaleId(s.id)}
+                      className="mt-1 flex flex-wrap items-center gap-1 text-left cursor-pointer"
+                      title="Click to inspect returned item(s) in this bill"
+                    >
+                      {returnedList.slice(0, 2).map((ri) => (
+                        <span
+                          key={ri.saleItemId}
+                          className="inline-flex items-center gap-0.5 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-100"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                          <span className="max-w-[130px] truncate">{ri.productName}</span>
+                          <span>
+                            ({ri.returnedQty}/{ri.boughtQty})
+                          </span>
+                        </span>
+                      ))}
+                      {returnedList.length > 2 && (
+                        <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                          +{returnedList.length - 2} more
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              );
+            },
           },
           {
             key: "customer",
@@ -625,9 +720,25 @@ export default function SalesHistoryPage() {
           {
             key: "total",
             header: "Amount",
-            cell: (s) => (
-              <span className="font-bold">{formatPrice(Number(s.total_amount))}</span>
-            ),
+            cell: (s) => {
+              const summary = returnSummaryBySaleId[s.id];
+              const retAmt = summary?.totalReturnedAmount ?? 0;
+              const netAmt = Math.max(
+                0,
+                Math.round((Number(s.total_amount) - retAmt) * 100) / 100
+              );
+              return (
+                <div>
+                  <span className="font-bold">{formatPrice(Number(s.total_amount))}</span>
+                  {retAmt > 0 && (
+                    <div className="text-[11px] font-semibold text-rose-700 leading-tight mt-0.5">
+                      <span>-{formatPrice(retAmt)} ret</span>
+                      <span className="block text-emerald-800">Net {formatPrice(netAmt)}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            },
           },
           {
             key: "discount",
@@ -646,19 +757,40 @@ export default function SalesHistoryPage() {
           {
             key: "status",
             header: "Status",
-            cell: (s) => (
-              <Badge
-                variant={
-                  s.sale_status === "cancelled"
-                    ? "danger"
-                    : s.payment_method === "credit"
-                      ? "warning"
-                      : "success"
-                }
-              >
-                {s.sale_status}
-              </Badge>
-            ),
+            cell: (s) => {
+              const summary = returnSummaryBySaleId[s.id];
+              return (
+                <div className="flex flex-col items-start gap-1">
+                  <Badge
+                    variant={
+                      s.sale_status === "cancelled"
+                        ? "danger"
+                        : s.payment_method === "credit"
+                          ? "warning"
+                          : "success"
+                    }
+                  >
+                    {s.sale_status}
+                  </Badge>
+                  {summary && summary.returnedItemCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSaleId(s.id)}
+                      className="cursor-pointer"
+                      title={`Return ref: ${summary.returnNumbers.join(", ")}`}
+                    >
+                      <Badge variant="warning">
+                        {summary.allItemsReturned
+                          ? "All Items Returned"
+                          : `${summary.returnedItemCount} Item${
+                              summary.returnedItemCount > 1 ? "s" : ""
+                            } Returned`}
+                      </Badge>
+                    </button>
+                  )}
+                </div>
+              );
+            },
           },
         ]}
         actions={(s) => (

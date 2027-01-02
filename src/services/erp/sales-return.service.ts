@@ -848,6 +848,45 @@ export const salesReturnService = {
     return (data ?? []) as SalesReturn[];
   },
 
+  async getByPosSaleId(posSaleId: string): Promise<SalesReturn[]> {
+    if (!posSaleId) return [];
+    const supabase = requireClient();
+    const { data, error } = await supabase
+      .from("sales_returns")
+      .select("*, sales_return_items(*)")
+      .eq("pos_sale_id", posSaleId)
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    return (data ?? []) as SalesReturn[];
+  },
+
+  async getByPosSaleIds(
+    posSaleIds: string[]
+  ): Promise<Record<string, SalesReturn[]>> {
+    const unique = Array.from(new Set(posSaleIds.filter(Boolean)));
+    const grouped: Record<string, SalesReturn[]> = {};
+    if (unique.length === 0) return grouped;
+
+    const supabase = requireClient();
+    const chunkSize = 80;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const batch = unique.slice(i, i + chunkSize);
+      const { data, error } = await supabase
+        .from("sales_returns")
+        .select("*, sales_return_items(*)")
+        .in("pos_sale_id", batch)
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      for (const ret of (data ?? []) as SalesReturn[]) {
+        const key = ret.pos_sale_id;
+        if (!key) continue;
+        if (!grouped[key]) grouped[key] = [];
+        grouped[key].push(ret);
+      }
+    }
+    return grouped;
+  },
+
   async delete(id: string): Promise<void> {
     const supabase = requireClient();
     const ret = await this.getById(id);

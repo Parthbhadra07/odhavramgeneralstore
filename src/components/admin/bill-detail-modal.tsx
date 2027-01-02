@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { Copy, RotateCcw, XCircle, Trash2, AlertTriangle, Pencil, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { Modal } from "@/components/admin/modal";
@@ -9,13 +10,18 @@ import { printAgencyGstInvoice } from "@/utils/agency-invoice-print";
 import { ReceiptActions } from "@/components/erp/receipt-actions";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { posService } from "@/services/erp";
+import { posService, salesReturnService } from "@/services/erp";
 import { useStoreSettings } from "@/hooks/use-store-settings";
 import { receiptFromPosSale } from "@/utils/receipt";
 import { formatPrice, formatDate } from "@/utils/format";
-import { POS_PAYMENT_LABELS } from "@/lib/erp/constants";
+import {
+  POS_PAYMENT_LABELS,
+  SALES_RETURN_REASON_LABELS,
+  SALES_RETURN_TYPE_LABELS,
+} from "@/lib/erp/constants";
+import { computeSaleItemReturnMap } from "@/utils/sales-return-meta";
 import { useAuth } from "@/hooks/use-auth";
-import type { PosSale } from "@/types/erp";
+import type { PosSale, SalesReturn } from "@/types/erp";
 
 interface BillDetailModalProps {
   saleId: string | null;
@@ -27,6 +33,7 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
   const { settings } = useStoreSettings();
   const { isAdmin } = useAuth();
   const [sale, setSale] = useState<PosSale | null>(null);
+  const [saleReturns, setSaleReturns] = useState<SalesReturn[]>([]);
   const [loading, setLoading] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -48,20 +55,29 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
   useEffect(() => {
     if (!saleId) {
       setSale(null);
+      setSaleReturns([]);
       setShowDeleteConfirm(false);
       return;
     }
     setLoading(true);
-    posService
-      .getById(saleId)
-      .then((data) => {
+    Promise.all([
+      posService.getById(saleId),
+      salesReturnService.getByPosSaleId(saleId).catch(() => [] as SalesReturn[]),
+    ])
+      .then(([data, rets]) => {
         setSale(data);
+        setSaleReturns(rets);
         if (data) {
           setRestoreStockOnDelete(data.sale_status === "completed");
         }
       })
       .finally(() => setLoading(false));
   }, [saleId]);
+
+  const returnSummary = useMemo(
+    () => computeSaleItemReturnMap(sale?.pos_sale_items ?? [], saleReturns),
+    [sale?.pos_sale_items, saleReturns]
+  );
 
   const handleDelete = async () => {
     if (!sale) return;
@@ -130,6 +146,13 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
               <Badge variant={sale.sale_status === "cancelled" ? "danger" : "default"}>
                 {sale.sale_status}
               </Badge>
+              {returnSummary.returnedItemCount > 0 && (
+                <Badge variant="warning">
+                  {returnSummary.allItemsReturned
+                    ? "All Items Returned"
+                    : `${returnSummary.returnedItemCount} Item${returnSummary.returnedItemCount > 1 ? "s" : ""} Returned`}
+                </Badge>
+              )}
               <Badge variant="info">
                 {(POS_PAYMENT_LABELS as Record<string, string>)[sale.payment_method] || sale.payment_method}
               </Badge>
@@ -167,25 +190,91 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
                 </tr>
               </thead>
               <tbody>
-                {(sale.pos_sale_items ?? []).map((item, idx) => (
-                  <tr key={item.id} className="border-t">
-                    <td className="p-3 text-center text-xs font-mono text-gray-500">
-                      {idx + 1}
-                    </td>
-                    <td className="p-3">
-                      <p>{item.product_name}</p>
-                      {item.barcode && (
-                        <p className="font-mono text-xs text-gray-500">{item.barcode}</p>
-                      )}
-                    </td>
-                    <td className="p-3 text-right">{item.quantity}</td>
-                    <td className="p-3 text-right">{formatPrice(Number(item.rate))}</td>
-                    <td className="p-3 text-right">{item.gst_percentage}%</td>
-                    <td className="p-3 text-right font-medium">
-                      {formatPrice(Number(item.rate) * item.quantity)}
-                    </td>
-                  </tr>
-                ))}
+                {(sale.pos_sale_items ?? []).map((item, idx) => {
+                  const retInfo = returnSummary.byItemId[item.id];
+                  const hasReturn = Boolean(retInfo && retInfo.returnedQty > 0);
+                  const lineTotal = Number(item.rate) * Number(item.quantity);
+                  const netLineTotal = Math.max(
+                    0,
+                    Math.round((lineTotal - (retInfo?.returnedAmount ?? 0)) * 100) / 100
+                  );
+
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`border-t ${
+                        retInfo?.isFullyReturned
+                          ? "bg-rose-50/75"
+                          : hasReturn
+                            ? "bg-amber-50/60"
+                            : ""
+                      }`}
+                    >
+                      <td className="p-3 text-center text-xs font-mono text-gray-500">
+                        {idx + 1}
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p
+                            className={
+                              retInfo?.isFullyReturned
+                                ? "font-medium line-through text-rose-800"
+                                : "font-medium text-gray-900"
+                            }
+                          >
+                            {item.product_name}
+                          </p>
+                          {retInfo?.isFullyReturned && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-800">
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              Returned
+                            </span>
+                          )}
+                          {retInfo?.isPartiallyReturned && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              Returned {retInfo.returnedQty} / {retInfo.boughtQty}
+                            </span>
+                          )}
+                        </div>
+                        {item.barcode && (
+                          <p className="font-mono text-xs text-gray-500">{item.barcode}</p>
+                        )}
+                        {hasReturn && retInfo && (
+                          <p className="mt-0.5 text-[11px] font-medium text-rose-700">
+                            Return Ref: {retInfo.returnNumbers.join(", ")} (
+                            {retInfo.returnTypes
+                              .map((t) => SALES_RETURN_TYPE_LABELS[t as keyof typeof SALES_RETURN_TYPE_LABELS] ?? t)
+                              .join(", ")}
+                            )
+                          </p>
+                        )}
+                      </td>
+                      <td className="p-3 text-right">
+                        <span className={retInfo?.isFullyReturned ? "line-through text-gray-400" : ""}>
+                          {item.quantity}
+                        </span>
+                        {hasReturn && retInfo && (
+                          <p className="text-[11px] font-semibold text-rose-700">
+                            -{retInfo.returnedQty} ret · Net: {retInfo.netQty}
+                          </p>
+                        )}
+                      </td>
+                      <td className="p-3 text-right">{formatPrice(Number(item.rate))}</td>
+                      <td className="p-3 text-right">{item.gst_percentage}%</td>
+                      <td className="p-3 text-right font-medium">
+                        <span className={retInfo?.isFullyReturned ? "line-through text-gray-400" : ""}>
+                          {formatPrice(lineTotal)}
+                        </span>
+                        {hasReturn && (
+                          <p className="text-[11px] font-bold text-rose-700">
+                            Net: {formatPrice(netLineTotal)}
+                          </p>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -210,6 +299,30 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
                 <span>Grand Total</span>
                 <span>{formatPrice(Number(sale.total_amount))}</span>
               </div>
+              {returnSummary.totalReturnedAmount > 0 && (
+                <>
+                  <div className="flex justify-between text-rose-700 font-semibold">
+                    <span>
+                      Returned Items ({returnSummary.returnedItemCount} item
+                      {returnSummary.returnedItemCount > 1 ? "s" : ""})
+                    </span>
+                    <span>- {formatPrice(returnSummary.totalReturnedAmount)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-green-200 pt-1.5 text-base font-bold text-emerald-950">
+                    <span>Net Bill Amount (After Returns)</span>
+                    <span>
+                      {formatPrice(
+                        Math.max(
+                          0,
+                          Math.round(
+                            (Number(sale.total_amount) - returnSummary.totalReturnedAmount) * 100
+                          ) / 100
+                        )
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
               {sale.payment_method === "credit" && (
                 <div className="flex justify-between text-amber-700">
                   <span>Due Amount</span>
@@ -218,6 +331,51 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
               )}
             </div>
           </div>
+
+          {saleReturns.length > 0 && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-rose-900">
+                  Sales Returns Linked to This Bill ({saleReturns.length})
+                </p>
+                <Link
+                  href="/admin/sales-returns"
+                  className="text-xs font-semibold text-rose-700 hover:underline"
+                >
+                  Open Sales Returns →
+                </Link>
+              </div>
+              <div className="space-y-1.5">
+                {saleReturns.map((ret) => (
+                  <div
+                    key={ret.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200/80 bg-white px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-mono font-bold text-slate-900">
+                        {ret.return_number}
+                      </span>
+                      <span className="mx-1.5 text-slate-400">·</span>
+                      <span className="text-slate-600">{formatDate(ret.return_date)}</span>
+                      <span className="mx-1.5 text-slate-400">·</span>
+                      <span className="font-medium text-slate-700">
+                        {SALES_RETURN_REASON_LABELS[ret.reason] ?? ret.reason} (
+                        {SALES_RETURN_TYPE_LABELS[ret.return_type] ?? ret.return_type})
+                      </span>
+                      <div className="mt-0.5 text-[11px] text-rose-700 font-medium">
+                        {(ret.sales_return_items ?? [])
+                          .map((ri) => `${ri.product_name} × ${ri.quantity}`)
+                          .join(", ")}
+                      </div>
+                    </div>
+                    <span className="font-mono font-bold text-rose-700">
+                      -{formatPrice(ret.total_amount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Wholesale Agency Tax Invoice (Photo Format) & Edit Shortcut */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50/70 p-3.5 shadow-sm">
@@ -367,6 +525,18 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
                 <Copy className="mr-1 h-4 w-4" />
                 Duplicate Invoice
               </Button>
+              {sale.sale_status === "completed" && (
+                <Link href={`/admin/sales-returns?posSaleId=${sale.id}`}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-rose-300 text-rose-700 hover:bg-rose-50 font-semibold"
+                  >
+                    <RotateCcw className="mr-1 h-4 w-4 text-rose-600" />
+                    Return Item(s)
+                  </Button>
+                </Link>
+              )}
               {sale.sale_status === "completed" && sale.payment_method !== "credit" && sale.customer_id && (
                 <Button size="sm" variant="outline" onClick={handleConvertCredit}>
                   <RotateCcw className="mr-1 h-4 w-4" />
@@ -405,7 +575,13 @@ export function BillDetailModal({ saleId, onClose, onUpdated }: BillDetailModalP
           onClose={() => setShowEditModal(false)}
           onUpdated={() => {
             if (saleId) {
-              posService.getById(saleId).then((data) => setSale(data));
+              Promise.all([
+                posService.getById(saleId),
+                salesReturnService.getByPosSaleId(saleId).catch(() => [] as SalesReturn[]),
+              ]).then(([data, rets]) => {
+                setSale(data);
+                setSaleReturns(rets);
+              });
             }
             onUpdated?.();
           }}

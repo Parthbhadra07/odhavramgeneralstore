@@ -181,6 +181,7 @@ export default function AgencyBillingPage() {
   // In-place Edit Bill by Bill Number lookup modal (Alt+G / Ctrl+Shift+E)
   const [showEditLookupModal, setShowEditLookupModal] = useState(false);
   const [editBillDigits, setEditBillDigits] = useState("");
+  const [editBillYear, setEditBillYear] = useState<string>("all");
   const [editBillSearching, setEditBillSearching] = useState(false);
   const [editBillMatches, setEditBillMatches] = useState<PosSale[]>([]);
   const [editBillMatchIndex, setEditBillMatchIndex] = useState(0);
@@ -206,6 +207,7 @@ export default function AgencyBillingPage() {
 
   const openEditBillLookup = () => {
     setEditBillDigits("");
+    setEditBillYear("all");
     setEditBillMatches([]);
     setEditBillError("");
     setEditBillMatchIndex(0);
@@ -349,21 +351,23 @@ export default function AgencyBillingPage() {
     }
   };
 
-  const handleLookupBillByDigits = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const digits = editBillDigits.trim();
+  const runLookupBill = async (queryText: string, yearOverride?: string) => {
+    const digits = queryText.trim();
+    const activeYear = yearOverride ?? editBillYear;
     if (!digits) {
-      setEditBillError("Enter bill number or last digits (e.g. 12 or INV-1045).");
+      setEditBillError("Enter bill number, year-number (e.g. 2027-4), or last digits.");
       editBillDigitsInputRef.current?.focus();
       return;
     }
     setEditBillSearching(true);
     setEditBillError("");
     try {
-      const found = await posService.findByBillSuffix(digits);
+      const found = await posService.findByBillSuffix(digits, { year: activeYear });
       if (found.length === 0) {
         setEditBillMatches([]);
-        setEditBillError(`No completed bill matching "${digits}" found.`);
+        setEditBillError(
+          `No completed bill matching "${digits}"${activeYear !== "all" ? ` in ${activeYear}` : ""} found.`
+        );
         setTimeout(() => editBillDigitsInputRef.current?.select(), 30);
         return;
       }
@@ -378,6 +382,11 @@ export default function AgencyBillingPage() {
     } finally {
       setEditBillSearching(false);
     }
+  };
+
+  const handleLookupBillByDigits = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await runLookupBill(editBillDigits);
   };
 
   // Live product search
@@ -2706,7 +2715,7 @@ export default function AgencyBillingPage() {
                     Edit Bill by Bill Number
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Enter bill number or last digits (e.g. 12 or INV-0045)
+                    Enter year-number (e.g. 2027-4, 2026-0004), full bill #, or last digits
                   </p>
                 </div>
               </div>
@@ -2722,6 +2731,36 @@ export default function AgencyBillingPage() {
               </button>
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-semibold text-slate-500 mr-1">Bill Year:</span>
+              {[
+                { id: "all", label: "All Years" },
+                { id: String(new Date().getFullYear()), label: String(new Date().getFullYear()) },
+                {
+                  id: String(new Date().getFullYear() - 1),
+                  label: String(new Date().getFullYear() - 1),
+                },
+              ].map((yr) => (
+                <button
+                  key={yr.id}
+                  type="button"
+                  onClick={() => {
+                    setEditBillYear(yr.id);
+                    if (editBillDigits.trim()) {
+                      void runLookupBill(editBillDigits, yr.id);
+                    }
+                  }}
+                  className={`rounded-full px-2.5 py-0.5 font-bold transition cursor-pointer ${
+                    editBillYear === yr.id
+                      ? "bg-blue-700 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {yr.label}
+                </button>
+              ))}
+            </div>
+
             <form onSubmit={handleLookupBillByDigits} className="flex gap-2">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -2730,6 +2769,8 @@ export default function AgencyBillingPage() {
                   value={editBillDigits}
                   onChange={(e) => {
                     setEditBillDigits(e.target.value);
+                    setEditBillMatches([]);
+                    setEditBillMatchIndex(0);
                     setEditBillError("");
                   }}
                   onKeyDown={(e) => {
@@ -2752,7 +2793,7 @@ export default function AgencyBillingPage() {
                       }
                     }
                   }}
-                  placeholder="Bill number or last digits..."
+                  placeholder="e.g. 2027-0004, 2026-4, or 0004"
                   className="h-10 w-full rounded-lg border border-slate-300 pl-9 pr-3 font-mono text-sm font-bold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                   autoFocus
                 />
@@ -2771,39 +2812,62 @@ export default function AgencyBillingPage() {
             {editBillMatches.length > 1 && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  Matching Bills ({editBillMatches.length}) — ↑/↓ &amp; Enter to edit
+                  Multiple Bills Matched ({editBillMatches.length}) — Choose Correct Year / Bill
                 </p>
                 <div className="max-h-56 overflow-y-auto divide-y rounded-xl border border-slate-200">
-                  {editBillMatches.map((m, idx) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      disabled={loadingBillToForm}
-                      onClick={() => void loadBillIntoInvoiceForm(m.id)}
-                      className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
-                        idx === editBillMatchIndex
-                          ? "bg-blue-50 ring-1 ring-inset ring-blue-400"
-                          : "hover:bg-slate-50"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="font-mono font-bold text-slate-900">{m.bill_number}</p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          {new Date(m.created_at).toLocaleString("en-IN", {
-                            day: "2-digit",
-                            month: "short",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}{" "}
-                          · {m.customer_name || "Walk-in Customer"}
-                        </p>
-                      </div>
-                      <div className="ml-3 text-right shrink-0">
-                        <p className="font-bold text-slate-900">{formatPrice(m.total_amount)}</p>
-                        <p className="text-[10px] uppercase text-slate-500">{m.payment_method}</p>
-                      </div>
-                    </button>
-                  ))}
+                  {editBillMatches.map((m, idx) => {
+                    const yrMatch = m.bill_number.match(/\b(20\d{2})\b/);
+                    const billYearLabel = yrMatch?.[1] ?? String(new Date(m.created_at).getFullYear());
+                    const itemCount = m.pos_sale_items?.length ?? 0;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={loadingBillToForm}
+                        onClick={() => void loadBillIntoInvoiceForm(m.id)}
+                        className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-xs transition ${
+                          idx === editBillMatchIndex
+                            ? "bg-blue-50 ring-1 ring-inset ring-blue-400"
+                            : "hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                billYearLabel === String(new Date().getFullYear())
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {billYearLabel}
+                            </span>
+                            <p className="font-mono font-bold text-slate-900">{m.bill_number}</p>
+                            {idx === 0 && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                Latest
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {new Date(m.created_at).toLocaleString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                              year: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}{" "}
+                            · {m.customer_name || "Walk-in Customer"}
+                            {itemCount > 0 ? ` · ${itemCount} item${itemCount > 1 ? "s" : ""}` : ""}
+                          </p>
+                        </div>
+                        <div className="ml-3 text-right shrink-0">
+                          <p className="font-bold text-slate-900">{formatPrice(m.total_amount)}</p>
+                          <p className="text-[10px] uppercase text-slate-500">{m.payment_method}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

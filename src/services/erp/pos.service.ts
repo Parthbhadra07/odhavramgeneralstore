@@ -993,23 +993,44 @@ export const posService = {
     return this.list({ ...filters, limit: filters.limit ?? 200 });
   },
 
-  async findByBillSuffix(digitsOrQuery: string): Promise<PosSale[]> {
+  async findByBillSuffix(
+    digitsOrQuery: string,
+    options?: { year?: string }
+  ): Promise<PosSale[]> {
     const cleaned = digitsOrQuery.trim();
     if (!cleaned) return [];
 
     const supabase = requireClient();
     const numericOnly = /^\d+$/.test(cleaned);
-    const searchToken = numericOnly
-      ? cleaned.replace(/^0+/, "") || "0"
-      : cleaned;
+    const yearFilter = options?.year && options.year !== "all" ? options.year.trim() : "";
 
-    const { data, error } = await supabase
+    // Support inputs like "2027-4", "2026-0004", "26-4", "POS-2027-4", "2027/0004"
+    const yearNumMatch = cleaned.match(/^(?:[a-z]+[-/\s]*)?(\d{2,4})[-/\s]+0*(\d+)$/i);
+
+    let dbQuery = supabase
       .from("pos_sales")
       .select("*, pos_sale_items(*)")
-      .eq("sale_status", "completed")
-      .ilike("bill_number", `%${searchToken}%`)
+      .eq("sale_status", "completed");
+
+    if (yearNumMatch) {
+      const yPart = yearNumMatch[1].length === 2 ? `20${yearNumMatch[1]}` : yearNumMatch[1];
+      const nPart = String(Number(yearNumMatch[2]));
+      dbQuery = dbQuery
+        .ilike("bill_number", `%${yPart}%`)
+        .ilike("bill_number", `%${nPart}%`);
+    } else if (numericOnly) {
+      const searchToken = cleaned.replace(/^0+/, "") || "0";
+      dbQuery = dbQuery.ilike("bill_number", `%${searchToken}%`);
+      if (yearFilter) {
+        dbQuery = dbQuery.ilike("bill_number", `%${yearFilter}%`);
+      }
+    } else {
+      dbQuery = dbQuery.ilike("bill_number", `%${cleaned}%`);
+    }
+
+    const { data, error } = await dbQuery
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(200);
     if (error) throw error;
 
     const rows = (data ?? []) as PosSale[];
@@ -1017,9 +1038,31 @@ export const posService = {
 
     return rows.filter((sale) => {
       const bn = (sale.bill_number || "").trim();
-      if (bn.toLowerCase() === lowerQuery || bn.toLowerCase().endsWith(lowerQuery)) {
+      const bnLower = bn.toLowerCase();
+
+      if (yearFilter) {
+        const saleYear = String(new Date(sale.created_at).getFullYear());
+        if (!bn.includes(yearFilter) && saleYear !== yearFilter) {
+          return false;
+        }
+      }
+
+      if (bnLower === lowerQuery || bnLower.endsWith(lowerQuery)) {
         return true;
       }
+
+      if (yearNumMatch) {
+        const expectedYear =
+          yearNumMatch[1].length === 2 ? `20${yearNumMatch[1]}` : yearNumMatch[1];
+        const expectedNum = Number(yearNumMatch[2]);
+        const trailingMatch = bn.match(/(\d+)$/);
+        const saleYear = String(new Date(sale.created_at).getFullYear());
+        const hasYear = bn.includes(expectedYear) || saleYear === expectedYear;
+        if (hasYear && trailingMatch?.[1] && Number(trailingMatch[1]) === expectedNum) {
+          return true;
+        }
+      }
+
       if (numericOnly) {
         const trailingMatch = bn.match(/(\d+)$/);
         if (trailingMatch?.[1] && Number(trailingMatch[1]) === Number(cleaned)) {
